@@ -48,14 +48,12 @@ export interface TimerConfiguration {
     targetTimePerInterruptUnits: number
 }
 
-// Drives a simulation that runs the sound player ROM, which never gets rebuilt. Sounds get written to the simulation's SRAM, in turns
-// to one of two buffers, so that the one the playing sound reads from does not change until the player has switched to the other.
 export class SoundPlayer {
     protected sequence = 0;
-    // the buffer each play command's sound got written to, to know which one the player uses
     protected plays: { sequence: number, buffer: number }[] = [];
-    // counts the plays asked for, so that those another one has superseded before they were sent get skipped
     protected playRequests = 0;
+    protected lastPlaySequence = 0;
+    protected pendingPlays = 0;
     protected soundSpecAddress = 0;
     protected flags = 0;
     // operations run one after another, as each takes several round trips to the emulator
@@ -95,6 +93,10 @@ export class SoundPlayer {
         return false;
     }
 
+    isCurrent(status: PlayerStatus): boolean {
+        return this.pendingPlays === 0 && status.acknowledged >= this.lastPlaySequence;
+    }
+
     async readStatus(): Promise<PlayerStatus> {
         const view = new DataView(await this.sim.readMemory(this.info.mailboxAddress, MAILBOX_PLAYER_PART_SIZE));
         return {
@@ -108,7 +110,7 @@ export class SoundPlayer {
     // which it does not if another play has been asked for in the meantime.
     play(soundData: SoundData, options: SoundSpecOptions, startTick: number, flags: number): Promise<boolean> {
         const request = ++this.playRequests;
-        return this.enqueue(async () => {
+        return this.enqueuePlay(async () => {
             if (request !== this.playRequests) {
                 return false;
             }
@@ -150,7 +152,7 @@ export class SoundPlayer {
 
     // plays the sound that was written last from another tick
     seek(startTick: number): Promise<void> {
-        return this.enqueue(() => this.send(PlayerCommand.Play, startTick));
+        return this.enqueuePlay(() => this.send(PlayerCommand.Play, startTick));
     }
 
     pause(): Promise<void> {
@@ -168,6 +170,11 @@ export class SoundPlayer {
     // the sound that is playing continues at its position
     setTimer(timerConfiguration: TimerConfiguration): Promise<void> {
         return this.enqueue(() => this.send(PlayerCommand.SetTimer, 0, timerConfiguration));
+    }
+
+    protected enqueuePlay<T>(operation: () => Promise<T>): Promise<T> {
+        this.pendingPlays++;
+        return this.enqueue(operation).finally(() => this.pendingPlays--);
     }
 
     protected enqueue<T>(operation: () => Promise<T>): Promise<T> {
@@ -204,5 +211,8 @@ export class SoundPlayer {
         new DataView(sequenceBytes).setUint32(0, sequence, true);
         await this.sim.writeMemory(this.info.mailboxAddress + MAILBOX_SEQUENCE, sequenceBytes);
         this.sequence = sequence;
+        if (command === PlayerCommand.Play) {
+            this.lastPlaySequence = sequence;
+        }
     }
 }

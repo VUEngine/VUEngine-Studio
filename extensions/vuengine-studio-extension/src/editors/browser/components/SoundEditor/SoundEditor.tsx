@@ -1,11 +1,12 @@
 import { FadersHorizontal, Guitar, Keyboard, MusicNote, Rectangle, RoadHorizon, Sparkle, Waveform, WaveSawtooth, WaveSine, Wrench } from '@phosphor-icons/react';
 import { deepClone, environment, isOSX, nls, URI } from '@theia/core';
-import { CommonCommands, ConfirmDialog } from '@theia/core/lib/browser';
+import { CommonCommands, ConfirmDialog, open } from '@theia/core/lib/browser';
 import { BinaryBuffer } from '@theia/core/lib/common/buffer';
 import { OpenFileDialogProps, SaveFileDialogProps } from '@theia/filesystem/lib/browser';
 import * as midiManager from 'midi-file';
 import React, { ReactElement, useContext, useEffect, useState } from 'react';
 import styled from 'styled-components';
+import { PROJECT_TYPES } from '../../../../project/browser/ves-project-data';
 import { EditorsContext, EditorsContextType } from '../../ves-editors-types';
 import HContainer from '../Common/Base/HContainer';
 import PopUpDialog from '../Common/Base/PopUpDialog';
@@ -146,6 +147,13 @@ const SIDEBAR_TABS: Record<string, { title: string, icon: ReactElement }> = {
         icon: <Keyboard size={24} />
     }
 };
+
+const TRACK_DEPENDENT_SIDEBAR_TABS: SidebarTab[] = [
+    SidebarTab.currentTrack,
+    SidebarTab.currentPattern,
+    SidebarTab.currentNote,
+    SidebarTab.sfxGenerator,
+];
 
 const StyledLowerContainer = styled.div` 
     display: flex;
@@ -975,13 +983,17 @@ export default function SoundEditor(props: SoundEditorProps): React.JSX.Element 
         setCurrentEditedInstrumentId(actualInstrumentId);
     };
 
+    const availableSidebarTabs = (Object.keys(SIDEBAR_TABS) as SidebarTab[])
+        .filter(tab => soundData.tracks.length > 0 || !TRACK_DEPENDENT_SIDEBAR_TABS.includes(tab));
+    const visibleSidebarTab = availableSidebarTabs.includes(sidebarTab) ? sidebarTab : SidebarTab.none;
+
     const updateSidebarTab = (tab: SidebarTab): void => {
         setPreviousSidebarTab(sidebarTab);
         setSidebarTab(tab);
     };
 
     const showOrToggleSidebarTab = (tab: SidebarTab): void => {
-        updateSidebarTab(tab === sidebarTab ? SidebarTab.none : tab);
+        updateSidebarTab(tab === visibleSidebarTab ? SidebarTab.none : tab);
     };
 
     const editInstrument = (instrumentId: string): void => {
@@ -1249,14 +1261,29 @@ export default function SoundEditor(props: SoundEditorProps): React.JSX.Element 
                     soundData: importedSoundData!,
                     trackSettings: getDefaultImportTrackSettings(importedSoundData!),
                     fileUri: uri,
+                    newFileName: importedSoundData!.name || uri.path.name,
                 }));
             }
         }
     };
 
-    const doImport = () => {
+    const createSoundFile = async (data: SoundData, name: string): Promise<void> => {
+        try {
+            const fullData = await services.vesProjectService.getSchemaDefaults(PROJECT_TYPES.Sound, { ...data });
+            const result = await services.vesProjectService.createItem('Sound', name, fullData);
+            await open(services.openerService, result.fileUri);
+        } catch (e) {
+            services.messageService.error(
+                nls.localize('vuengine/editors/sound/couldNotCreateFile', 'Could not create the file {0}.', name) +
+                ` ${e instanceof Error ? e.message : e}`
+            );
+        }
+    };
+
+    const doImport = async (): Promise<void> => {
+        const createNewFile = importSettings.importMode === ImportMode.NewFile;
         let importSoundData = {
-            ...soundData,
+            ...(createNewFile ? DEFAULT_IMPORT_SETTINGS.soundData : soundData),
             ...importSettings.soundData,
         };
 
@@ -1348,6 +1375,15 @@ export default function SoundEditor(props: SoundEditorProps): React.JSX.Element 
             reverse: false,
         });
 
+        if (createNewFile) {
+            const newFileName = importSettings.newFileName.trim().replace(/[\\/]/g, '-')
+                || importSettings.fileUri?.path.name
+                || nls.localize('vuengine/editors/general/newFileDialog/untitled', 'Untitled');
+            setImportSettings(DEFAULT_IMPORT_SETTINGS);
+            await createSoundFile({ ...importSoundData, name: importSoundData.name || newFileName }, newFileName);
+            return;
+        }
+
         // do import
         updateSoundData(importSoundData);
         setTrackSettings([...importSoundData.tracks.map(t => (DEFAULT_TRACK_SETTINGS))]);
@@ -1432,7 +1468,9 @@ export default function SoundEditor(props: SoundEditorProps): React.JSX.Element 
                 }
                 break;
             case SoundEditorCommands.TOGGLE_SIDEBAR_VISIBILITY.id:
-                updateSidebarTab(sidebarTab === SidebarTab.none ? previousSidebarTab : SidebarTab.none);
+                updateSidebarTab(visibleSidebarTab === SidebarTab.none
+                    ? availableSidebarTabs.includes(previousSidebarTab) ? previousSidebarTab : SidebarTab.properties
+                    : SidebarTab.none);
                 break;
             case SoundEditorCommands.OPEN_INSTRUMENT_EDITOR.id:
                 if (soundData.tracks.length > 0) {
@@ -1565,18 +1603,19 @@ export default function SoundEditor(props: SoundEditorProps): React.JSX.Element 
             overflow="hidden"
             style={{ padding: 0 }}
         >
-            {soundData.tracks.length === 0
-                ? (
-                    <EmptyContainer
-                        title={nls.localize('vuengine/editors/sound/soundIsEmpty', 'This sound is empty')}
-                        description={nls.localize(
-                            'vuengine/editors/sound/clickBelowToAddFirstTrack',
-                            'Click below to add the first track',
-                        )}
-                        onClick={() => services.commandService.executeCommand(SoundEditorCommands.ADD_TRACK.id)}
-                    />
-                ) : <>
-                    <VContainer gap={0} grow={1} overflow="hidden" style={{ minWidth: '50%' }}>
+            <VContainer gap={0} grow={1} overflow="hidden" style={{ minWidth: '50%' }}>
+                {soundData.tracks.length === 0
+                    ? <VContainer grow={1} style={{ position: 'relative' }}>
+                        <EmptyContainer
+                            title={nls.localize('vuengine/editors/sound/soundIsEmpty', 'This sound is empty')}
+                            description={nls.localize(
+                                'vuengine/editors/sound/clickBelowToAddFirstTrack',
+                                'Click below to add the first track',
+                            )}
+                            onClick={() => services.commandService.executeCommand(SoundEditorCommands.ADD_TRACK.id)}
+                        />
+                    </VContainer>
+                    : <>
                         <SoundEditorToolbar
                             soundData={soundData}
                             currentTrackId={currentTrackId}
@@ -1612,285 +1651,272 @@ export default function SoundEditor(props: SoundEditorProps): React.JSX.Element 
                             playerSeekRequest={playerSeekRequest}
                             setPlaying={setPlaying}
                         />
-                        {soundData.tracks.length === 0
-                            ? <VContainer grow={1} style={{ position: 'relative' }}>
-                                <EmptyContainer
-                                    title={nls.localize('vuengine/editors/sound/soundIsEmpty', 'This sound is empty')}
-                                    description={nls.localize(
-                                        'vuengine/editors/sound/clickBelowToAddFirstTrack',
-                                        'Click below to add the first track',
-                                    )}
-                                    onClick={() => services.commandService.executeCommand(SoundEditorCommands.ADD_TRACK.id)}
+                        {!sequencerHidden &&
+                            <Sequencer
+                                soundData={soundData}
+                                effectsFocused={effectsFocused}
+                                tool={effectiveTool}
+                                marqueeMode={effectiveMarqueeMode}
+                                updateSoundData={updateSoundData}
+                                currentPlayerPosition={currentPlayerPosition}
+                                setCurrentPlayerPosition={setCurrentPlayerPosition}
+                                currentPatternId={currentPatternId}
+                                setCurrentPatternId={updateCurrentPatternId}
+                                currentTrackId={currentTrackId}
+                                setCurrentTrackId={updateCurrentTrackId}
+                                currentSequenceIndex={currentSequenceIndex}
+                                setCurrentSequenceIndex={updateCurrentSequenceIndex}
+                                selectedPatterns={selectedPatterns}
+                                setSelectedPatterns={updateSelectedPatterns}
+                                toggleTrackMuted={toggleTrackMuted}
+                                toggleTrackSolo={toggleTrackSolo}
+                                toggleTrackSeeThrough={toggleTrackSeeThrough}
+                                removeTrack={removeTrack}
+                                addPattern={addPattern}
+                                editCurrentTrack={editCurrentTrack}
+                                editCurrentPattern={editCurrentPattern}
+                                noteSnapping={noteSnapping}
+                                pianoRollNoteHeight={pianoRollNoteHeight}
+                                pianoRollNoteWidth={pianoRollNoteWidth}
+                                sequencerPatternHeight={sequencerPatternHeight}
+                                setSequencerPatternHeight={setSequencerPatternHeight}
+                                sequencerNoteWidth={sequencerNoteWidth}
+                                setSequencerNoteWidth={setSequencerNoteWidth}
+                                pianoRollScrollWindow={pianoRollScrollWindow}
+                                setPatternSizes={setPatternSizes}
+                                removePatternsFromSequence={removePatternsFromSequence}
+                                trackSettings={trackSettings}
+                                playRangeStart={playRangeStart}
+                                setPlayRangeStart={setPlayRangeStart}
+                                playRangeEnd={playRangeEnd}
+                                setPlayRangeEnd={setPlayRangeEnd}
+                                rangeDragStartStep={rangeDragStartStep}
+                                setRangeDragStartStep={setRangeDragStartStep}
+                                rangeDragEndStep={rangeDragEndStep}
+                                setRangeDragEndStep={setRangeDragEndStep}
+                                setPlayerSeekRequest={setPlayerSeekRequest}
+                                noteCursor={noteCursor}
+                                setNoteCursor={updateNoteCursor}
+                                openSongLengthDialog={openSongLengthDialog}
+                            />
+                        }
+                        <StyledLowerContainer>
+                            {!eventListHidden &&
+                                <EventList
+                                    soundData={soundData}
+                                    currentTrackId={currentTrackId}
+                                    currentSequenceIndex={currentSequenceIndex}
+                                    noteSnapping={noteSnapping}
+                                    pattern={soundData.patterns[currentPatternId]}
+                                    noteCursor={noteCursor}
+                                    setNotes={setNotes}
+                                    setGlobalEvents={setGlobalEvents}
+                                    setNoteCursor={updateNoteCursor}
+                                    width={eventListWidth}
                                 />
-                            </VContainer>
-                            : <>
-                                {!sequencerHidden &&
-                                    <Sequencer
-                                        soundData={soundData}
-                                        effectsFocused={effectsFocused}
-                                        tool={effectiveTool}
-                                        marqueeMode={effectiveMarqueeMode}
-                                        updateSoundData={updateSoundData}
-                                        currentPlayerPosition={currentPlayerPosition}
-                                        setCurrentPlayerPosition={setCurrentPlayerPosition}
-                                        currentPatternId={currentPatternId}
-                                        setCurrentPatternId={updateCurrentPatternId}
-                                        currentTrackId={currentTrackId}
-                                        setCurrentTrackId={updateCurrentTrackId}
-                                        currentSequenceIndex={currentSequenceIndex}
-                                        setCurrentSequenceIndex={updateCurrentSequenceIndex}
-                                        selectedPatterns={selectedPatterns}
-                                        setSelectedPatterns={updateSelectedPatterns}
-                                        toggleTrackMuted={toggleTrackMuted}
-                                        toggleTrackSolo={toggleTrackSolo}
-                                        toggleTrackSeeThrough={toggleTrackSeeThrough}
-                                        removeTrack={removeTrack}
-                                        addPattern={addPattern}
-                                        editCurrentTrack={editCurrentTrack}
-                                        editCurrentPattern={editCurrentPattern}
-                                        noteSnapping={noteSnapping}
-                                        pianoRollNoteHeight={pianoRollNoteHeight}
-                                        pianoRollNoteWidth={pianoRollNoteWidth}
-                                        sequencerPatternHeight={sequencerPatternHeight}
-                                        setSequencerPatternHeight={setSequencerPatternHeight}
-                                        sequencerNoteWidth={sequencerNoteWidth}
-                                        setSequencerNoteWidth={setSequencerNoteWidth}
-                                        pianoRollScrollWindow={pianoRollScrollWindow}
-                                        setPatternSizes={setPatternSizes}
-                                        removePatternsFromSequence={removePatternsFromSequence}
-                                        trackSettings={trackSettings}
-                                        playRangeStart={playRangeStart}
-                                        setPlayRangeStart={setPlayRangeStart}
-                                        playRangeEnd={playRangeEnd}
-                                        setPlayRangeEnd={setPlayRangeEnd}
-                                        rangeDragStartStep={rangeDragStartStep}
-                                        setRangeDragStartStep={setRangeDragStartStep}
-                                        rangeDragEndStep={rangeDragEndStep}
-                                        setRangeDragEndStep={setRangeDragEndStep}
-                                        setPlayerSeekRequest={setPlayerSeekRequest}
-                                        noteCursor={noteCursor}
-                                        setNoteCursor={updateNoteCursor}
-                                        openSongLengthDialog={openSongLengthDialog}
-                                    />
-                                }
-                                <StyledLowerContainer>
-                                    {!eventListHidden &&
-                                        <EventList
-                                            soundData={soundData}
-                                            currentTrackId={currentTrackId}
-                                            currentSequenceIndex={currentSequenceIndex}
-                                            noteSnapping={noteSnapping}
-                                            pattern={soundData.patterns[currentPatternId]}
-                                            noteCursor={noteCursor}
-                                            setNotes={setNotes}
-                                            setGlobalEvents={setGlobalEvents}
-                                            setNoteCursor={updateNoteCursor}
-                                            width={eventListWidth}
-                                        />
-                                    }
-                                    {!eventListHidden &&
-                                        <ResizeHandle
-                                            direction='horizontal'
-                                            size={eventListWidth}
-                                            setSize={setEventListWidth}
-                                            min={EVENT_LIST_WIDTH_MIN}
-                                            max={EVENT_LIST_WIDTH_MAX}
-                                            defaultSize={EVENT_LIST_WIDTH_DEFAULT}
-                                        />
-                                    }
-                                    <PianoRoll
-                                        soundData={soundData}
-                                        effectsFocused={effectsFocused}
-                                        setEffectsFocused={setEffectsFocused}
-                                        tool={effectiveTool}
-                                        marqueeMode={effectiveMarqueeMode}
-                                        currentPlayerPosition={currentPlayerPosition}
-                                        setCurrentPlayerPosition={setCurrentPlayerPosition}
-                                        setPlayerSeekRequest={setPlayerSeekRequest}
-                                        noteCursor={noteCursor}
-                                        setNoteCursor={updateNoteCursor}
-                                        currentPatternId={currentPatternId}
-                                        currentTrackId={currentTrackId}
-                                        currentSequenceIndex={currentSequenceIndex}
-                                        setCurrentSequenceIndex={updateCurrentSequenceIndex}
-                                        currentInstrumentId={currentInstrumentId}
-                                        setCurrentInstrumentId={updateCurrentInstrumentId}
-                                        playRangeStart={playRangeStart}
-                                        setPlayRangeStart={setPlayRangeStart}
-                                        playRangeEnd={playRangeEnd}
-                                        setPlayRangeEnd={setPlayRangeEnd}
-                                        playNote={playNote}
-                                        testNote={testNote}
-                                        setNotes={setNotes}
-                                        setTrackNotes={setTrackNotes}
-                                        setGlobalEvents={setGlobalEvents}
-                                        addPattern={addPattern}
-                                        sequencerHidden={sequencerHidden}
-                                        setSequencerHidden={setSequencerHidden}
-                                        effectsPanelHidden={effectsPanelHidden}
-                                        setEffectsPanelHidden={setEffectsPanelHidden}
-                                        effectsPanelHeight={effectsPanelHeight}
-                                        setEffectsPanelHeight={setEffectsPanelHeight}
-                                        eventListHidden={eventListHidden}
-                                        setEventListHidden={setEventListHidden}
-                                        selectedNotes={selectedNotes}
-                                        setSelectedNotes={updateSelectedNotes}
-                                        noteSnapping={noteSnapping}
-                                        newNoteDuration={newNoteDuration}
-                                        pianoRollNoteHeight={pianoRollNoteHeight}
-                                        setPianoRollNoteHeight={setPianoRollNoteHeight}
-                                        pianoRollNoteWidth={pianoRollNoteWidth}
-                                        setPianoRollNoteWidth={setPianoRollNoteWidth}
-                                        sequencerPatternHeight={sequencerPatternHeight}
-                                        sequencerNoteWidth={sequencerNoteWidth}
-                                        setPianoRollScrollWindow={setPianoRollScrollWindow}
-                                        pianoRollScrollWindow={pianoRollScrollWindow}
-                                        editCurrentPattern={editCurrentPattern}
-                                        editCurrentNote={editCurrentNote}
-                                        editGlobalEvent={editGlobalEvent}
-                                        openSongLengthDialog={openSongLengthDialog}
-                                        trackSettings={trackSettings}
-                                        rangeDragStartStep={rangeDragStartStep}
-                                        setRangeDragStartStep={setRangeDragStartStep}
-                                        rangeDragEndStep={rangeDragEndStep}
-                                        setRangeDragEndStep={setRangeDragEndStep}
-                                    />
-                                </StyledLowerContainer>
-                            </>}
-                    </VContainer>
+                            }
+                            {!eventListHidden &&
+                                <ResizeHandle
+                                    direction='horizontal'
+                                    size={eventListWidth}
+                                    setSize={setEventListWidth}
+                                    min={EVENT_LIST_WIDTH_MIN}
+                                    max={EVENT_LIST_WIDTH_MAX}
+                                    defaultSize={EVENT_LIST_WIDTH_DEFAULT}
+                                />
+                            }
+                            <PianoRoll
+                                soundData={soundData}
+                                effectsFocused={effectsFocused}
+                                setEffectsFocused={setEffectsFocused}
+                                tool={effectiveTool}
+                                marqueeMode={effectiveMarqueeMode}
+                                currentPlayerPosition={currentPlayerPosition}
+                                setCurrentPlayerPosition={setCurrentPlayerPosition}
+                                setPlayerSeekRequest={setPlayerSeekRequest}
+                                noteCursor={noteCursor}
+                                setNoteCursor={updateNoteCursor}
+                                currentPatternId={currentPatternId}
+                                currentTrackId={currentTrackId}
+                                currentSequenceIndex={currentSequenceIndex}
+                                setCurrentSequenceIndex={updateCurrentSequenceIndex}
+                                currentInstrumentId={currentInstrumentId}
+                                setCurrentInstrumentId={updateCurrentInstrumentId}
+                                playRangeStart={playRangeStart}
+                                setPlayRangeStart={setPlayRangeStart}
+                                playRangeEnd={playRangeEnd}
+                                setPlayRangeEnd={setPlayRangeEnd}
+                                playNote={playNote}
+                                testNote={testNote}
+                                setNotes={setNotes}
+                                setTrackNotes={setTrackNotes}
+                                setGlobalEvents={setGlobalEvents}
+                                addPattern={addPattern}
+                                sequencerHidden={sequencerHidden}
+                                setSequencerHidden={setSequencerHidden}
+                                effectsPanelHidden={effectsPanelHidden}
+                                setEffectsPanelHidden={setEffectsPanelHidden}
+                                effectsPanelHeight={effectsPanelHeight}
+                                setEffectsPanelHeight={setEffectsPanelHeight}
+                                eventListHidden={eventListHidden}
+                                setEventListHidden={setEventListHidden}
+                                selectedNotes={selectedNotes}
+                                setSelectedNotes={updateSelectedNotes}
+                                noteSnapping={noteSnapping}
+                                newNoteDuration={newNoteDuration}
+                                pianoRollNoteHeight={pianoRollNoteHeight}
+                                setPianoRollNoteHeight={setPianoRollNoteHeight}
+                                pianoRollNoteWidth={pianoRollNoteWidth}
+                                setPianoRollNoteWidth={setPianoRollNoteWidth}
+                                sequencerPatternHeight={sequencerPatternHeight}
+                                sequencerNoteWidth={sequencerNoteWidth}
+                                setPianoRollScrollWindow={setPianoRollScrollWindow}
+                                pianoRollScrollWindow={pianoRollScrollWindow}
+                                editCurrentPattern={editCurrentPattern}
+                                editCurrentNote={editCurrentNote}
+                                editGlobalEvent={editGlobalEvent}
+                                openSongLengthDialog={openSongLengthDialog}
+                                trackSettings={trackSettings}
+                                rangeDragStartStep={rangeDragStartStep}
+                                setRangeDragStartStep={setRangeDragStartStep}
+                                rangeDragEndStep={rangeDragEndStep}
+                                setRangeDragEndStep={setRangeDragEndStep}
+                            />
+                        </StyledLowerContainer>
+                    </>}
+            </VContainer>
 
-                    {sidebarTab !== SidebarTab.none &&
-                        <ResizeHandle
-                            direction='horizontal'
-                            size={sidebarWidth}
-                            setSize={setSidebarWidth}
-                            min={SIDEBAR_WIDTH_MIN}
-                            max={SIDEBAR_WIDTH_MAX}
-                            defaultSize={SIDEBAR_WIDTH_DEFAULT}
-                            inverted
-                        />
-                    }
-                    {sidebarTab !== SidebarTab.none &&
-                        <StyledSidebar>
-                            <StyledSidebarTitle>
-                                <h2>{SIDEBAR_TABS[sidebarTab].title}</h2>
-                            </StyledSidebarTitle>
-                            <StyledSidebarContent style={{ width: sidebarWidth }}>
-                                {sidebarTab === SidebarTab.properties &&
-                                    <Properties
-                                        soundData={soundData}
-                                        updateSoundData={updateSoundData}
-                                        setNewNoteDuration={setNewNoteDuration}
-                                        setCurrentPlayerPosition={setCurrentPlayerPosition}
-                                        stageTimer={stageTimer}
-                                        setStageTimer={setStageTimer}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.instruments &&
-                                    <Instruments
-                                        soundData={soundData}
-                                        updateSoundData={updateSoundData}
-                                        currentEditedInstrumentId={currentEditedInstrumentId}
-                                        setCurrentEditedInstrumentId={setCurrentEditedInstrumentId}
-                                        setCurrentInstrumentId={setCurrentInstrumentId}
-                                        setInstruments={setInstruments}
-                                        setWaveformDialogOpen={setWaveformDialogOpen}
-                                        setModulationDataDialogOpen={setModulationDataDialogOpen}
-                                        setInstrumentColorDialogOpen={setInstrumentColorDialogOpen}
-                                        playingTestNote={!!testNote}
-                                        playNote={playNote}
-                                        emulatorInitialized={emulatorInitialized}
-                                        setForceReplay={setForceReplay}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.currentTrack &&
-                                    <CurrentTrack
-                                        soundData={soundData}
-                                        updateSoundData={updateSoundData}
-                                        currentTrackId={currentTrackId}
-                                        setCurrentTrackId={updateCurrentTrackId}
-                                        setTrack={setTrack}
-                                        removeTrack={removeTrack}
-                                        editInstrument={editInstrument}
-                                        isTrackAvailable={isTrackAvailable}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.currentPattern &&
-                                    <CurrentPattern
-                                        soundData={soundData}
-                                        updateSoundData={updateSoundData}
-                                        currentTrackId={currentTrackId}
-                                        currentPatternId={currentPatternId}
-                                        setCurrentPatternId={updateCurrentPatternId}
-                                        setPattern={setPattern}
-                                        setPatternSizes={setPatternSizes}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.currentNote &&
-                                    <NoteProperties
-                                        soundData={soundData}
-                                        currentTrackId={currentTrackId}
-                                        noteSnapping={noteSnapping}
-                                        setNoteSnapping={setNoteSnapping}
-                                        noteCursor={noteCursor}
-                                        setNoteCursor={updateNoteCursor}
-                                        currentSequenceIndex={currentSequenceIndex}
-                                        pattern={soundData.patterns[currentPatternId]}
-                                        emulatorInitialized={emulatorInitialized}
-                                        playingTestNote={!!testNote}
-                                        playNote={playNote}
-                                        setNotes={setNotes}
-                                        newNoteDuration={newNoteDuration}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.sfxGenerator &&
-                                    <SfxGenerator
-                                        soundData={soundData}
-                                        currentTrackId={currentTrackId}
-                                        state={sfxGeneratorState}
-                                        setState={setSfxGeneratorState}
-                                        setPreviewSoundData={setSfxPreviewSoundData}
-                                        previewStarts={sfxPreviewStarts}
-                                        insertSfx={insertSfx}
-                                        emulatorInitialized={emulatorInitialized}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.utilities &&
-                                    <Utilities
-                                        soundData={soundData}
-                                        updateSoundData={updateSoundData}
-                                    />
-                                }
-                                {sidebarTab === SidebarTab.keybindings &&
-                                    <Keybindings />
-                                }
-                            </StyledSidebarContent>
-                        </StyledSidebar>
-                    }
-                    <StyledSidebarTabs>
-                        {Object.keys(SIDEBAR_TABS).map((tab: SidebarTab, i) =>
-                            <StyledSidebarTab
-                                key={i}
-                                className={tab === sidebarTab ? 'selected' : undefined}
-                                onMouseEnter={event => {
-                                    services.hoverService.requestHover({
-                                        content: SIDEBAR_TABS[tab].title,
-                                        target: event.currentTarget,
-                                        position: 'top',
-                                    });
-                                }}
-                                onMouseLeave={event => {
-                                    services.hoverService.cancelHover();
-                                }}
-                                onMouseUp={() => {
-                                    showOrToggleSidebarTab(tab);
-                                }}
-                            >
-                                {SIDEBAR_TABS[tab].icon}
-                            </StyledSidebarTab>
-                        )}
-                    </StyledSidebarTabs>
-                </>}
+            {visibleSidebarTab !== SidebarTab.none &&
+                <ResizeHandle
+                    direction='horizontal'
+                    size={sidebarWidth}
+                    setSize={setSidebarWidth}
+                    min={SIDEBAR_WIDTH_MIN}
+                    max={SIDEBAR_WIDTH_MAX}
+                    defaultSize={SIDEBAR_WIDTH_DEFAULT}
+                    inverted
+                />
+            }
+            {visibleSidebarTab !== SidebarTab.none &&
+                <StyledSidebar>
+                    <StyledSidebarTitle>
+                        <h2>{SIDEBAR_TABS[visibleSidebarTab].title}</h2>
+                    </StyledSidebarTitle>
+                    <StyledSidebarContent style={{ width: sidebarWidth }}>
+                        {visibleSidebarTab === SidebarTab.properties &&
+                            <Properties
+                                soundData={soundData}
+                                updateSoundData={updateSoundData}
+                                setNewNoteDuration={setNewNoteDuration}
+                                setCurrentPlayerPosition={setCurrentPlayerPosition}
+                                stageTimer={stageTimer}
+                                setStageTimer={setStageTimer}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.instruments &&
+                            <Instruments
+                                soundData={soundData}
+                                updateSoundData={updateSoundData}
+                                currentEditedInstrumentId={currentEditedInstrumentId}
+                                setCurrentEditedInstrumentId={setCurrentEditedInstrumentId}
+                                setCurrentInstrumentId={setCurrentInstrumentId}
+                                setInstruments={setInstruments}
+                                setWaveformDialogOpen={setWaveformDialogOpen}
+                                setModulationDataDialogOpen={setModulationDataDialogOpen}
+                                setInstrumentColorDialogOpen={setInstrumentColorDialogOpen}
+                                playingTestNote={!!testNote}
+                                playNote={playNote}
+                                emulatorInitialized={emulatorInitialized}
+                                setForceReplay={setForceReplay}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.currentTrack &&
+                            <CurrentTrack
+                                soundData={soundData}
+                                updateSoundData={updateSoundData}
+                                currentTrackId={currentTrackId}
+                                setCurrentTrackId={updateCurrentTrackId}
+                                setTrack={setTrack}
+                                removeTrack={removeTrack}
+                                editInstrument={editInstrument}
+                                isTrackAvailable={isTrackAvailable}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.currentPattern &&
+                            <CurrentPattern
+                                soundData={soundData}
+                                updateSoundData={updateSoundData}
+                                currentTrackId={currentTrackId}
+                                currentPatternId={currentPatternId}
+                                setCurrentPatternId={updateCurrentPatternId}
+                                setPattern={setPattern}
+                                setPatternSizes={setPatternSizes}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.currentNote &&
+                            <NoteProperties
+                                soundData={soundData}
+                                currentTrackId={currentTrackId}
+                                noteSnapping={noteSnapping}
+                                setNoteSnapping={setNoteSnapping}
+                                noteCursor={noteCursor}
+                                setNoteCursor={updateNoteCursor}
+                                currentSequenceIndex={currentSequenceIndex}
+                                pattern={soundData.patterns[currentPatternId]}
+                                emulatorInitialized={emulatorInitialized}
+                                playingTestNote={!!testNote}
+                                playNote={playNote}
+                                setNotes={setNotes}
+                                newNoteDuration={newNoteDuration}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.sfxGenerator &&
+                            <SfxGenerator
+                                soundData={soundData}
+                                currentTrackId={currentTrackId}
+                                state={sfxGeneratorState}
+                                setState={setSfxGeneratorState}
+                                setPreviewSoundData={setSfxPreviewSoundData}
+                                previewStarts={sfxPreviewStarts}
+                                insertSfx={insertSfx}
+                                emulatorInitialized={emulatorInitialized}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.utilities &&
+                            <Utilities
+                                soundData={soundData}
+                                updateSoundData={updateSoundData}
+                            />
+                        }
+                        {visibleSidebarTab === SidebarTab.keybindings &&
+                            <Keybindings />
+                        }
+                    </StyledSidebarContent>
+                </StyledSidebar>
+            }
+            <StyledSidebarTabs>
+                {availableSidebarTabs.map(tab =>
+                    <StyledSidebarTab
+                        key={tab}
+                        className={tab === visibleSidebarTab ? 'selected' : undefined}
+                        onMouseEnter={event => {
+                            services.hoverService.requestHover({
+                                content: SIDEBAR_TABS[tab].title,
+                                target: event.currentTarget,
+                                position: 'top',
+                            });
+                        }}
+                        onMouseLeave={event => {
+                            services.hoverService.cancelHover();
+                        }}
+                        onMouseUp={() => {
+                            showOrToggleSidebarTab(tab);
+                        }}
+                    >
+                        {SIDEBAR_TABS[tab].icon}
+                    </StyledSidebarTab>
+                )}
+            </StyledSidebarTabs>
             {
                 songLengthDialogOpen &&
                 <PopUpDialog
