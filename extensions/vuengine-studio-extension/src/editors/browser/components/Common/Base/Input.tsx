@@ -1,6 +1,6 @@
 import { nls } from '@theia/core';
 import { debounce, isInteger } from 'lodash';
-import React, { FocusEventHandler, MouseEventHandler, RefObject, useCallback, useContext, useEffect, useState } from 'react';
+import React, { FocusEventHandler, MouseEventHandler, RefObject, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import styled from 'styled-components';
 import { EditorsContext, EditorsContextType } from '../../../ves-editors-types';
 import VContainer from '../../Common/Base/VContainer';
@@ -68,7 +68,7 @@ export default function Input(props: InputProps): React.JSX.Element {
     const {
         type,
         size,
-        value, setValue, defaultValue,
+        value, defaultValue,
         label, tooltip, title, placeholder,
         min, max, step,
         disabled, readOnly, clearable,
@@ -80,6 +80,10 @@ export default function Input(props: InputProps): React.JSX.Element {
     const { enableCommands, disableCommands } = useContext(EditorsContext) as EditorsContextType;
     const [internalValue, setInternalValue] = useState<string | number>(value ?? defaultValue);
     const [invalid, setInvalid] = useState<boolean>(false);
+    const latestProps = useRef<InputProps>(props);
+    latestProps.current = props;
+    const committedValue = useRef<string | number>(value);
+    const editPending = useRef<boolean>(false);
 
     const isNumeric = (v: number | string): boolean => {
         if (typeof v === 'number') {
@@ -116,27 +120,40 @@ export default function Input(props: InputProps): React.JSX.Element {
         }
     };
 
-    const validateAndUpdateValue = useCallback(debounce(
-        iv => {
-            if ((type === 'number' && isNumeric(iv) && (min === undefined || iv >= min))) {
-                if (setValue) {
-                    setValue(iv);
-                }
-                setInvalid(false);
-            } else if (type !== 'number') {
-                if (setValue) {
-                    setValue((iv as string).trim());
-                }
-                setInvalid(false);
-            } else {
-                setInvalid(true);
+    const commitValue = (iv: string | number): void => {
+        editPending.current = false;
+        const { type: currentType, min: currentMin, setValue: currentSetValue } = latestProps.current;
+        if (currentType === 'number' && isNumeric(iv) && (currentMin === undefined || (iv as number) >= currentMin)) {
+            committedValue.current = iv;
+            if (currentSetValue) {
+                currentSetValue(iv);
             }
-        },
-        type === 'number' ? 250 : 500
-    ), [setValue]);
+            setInvalid(false);
+        } else if (currentType !== 'number') {
+            committedValue.current = (iv as string).trim();
+            if (currentSetValue) {
+                currentSetValue(committedValue.current);
+            }
+            setInvalid(false);
+        } else {
+            setInvalid(true);
+        }
+    };
 
-    // resync if value is changed from the outside, e.g. through undo
+    const debouncedCommitValue = useMemo(() => debounce(commitValue, type === 'number' ? 250 : 500), []);
+
+    const validateAndUpdateValue = (iv: string | number): void => {
+        editPending.current = true;
+        debouncedCommitValue(iv);
+    };
+
+    useEffect(() => () => debouncedCommitValue.flush(), []);
+
     useEffect(() => {
+        if (editPending.current || value === committedValue.current) {
+            return;
+        }
+        committedValue.current = value;
         setInternalValue(value);
     }, [
         value
@@ -168,6 +185,7 @@ export default function Input(props: InputProps): React.JSX.Element {
                         onChange={e => updateInternalValue(e.target.value)}
                         onFocus={handleOnFocus}
                         onBlur={e => {
+                            debouncedCommitValue.flush();
                             handleOnBlur();
                             if (onBlur) {
                                 onBlur(e);

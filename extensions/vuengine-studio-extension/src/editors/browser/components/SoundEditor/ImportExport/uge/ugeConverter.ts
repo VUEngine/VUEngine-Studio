@@ -10,6 +10,7 @@ import {
     VSU_SWEEP_MODULATION_SHIFT_MAX,
     VSU_SWEEP_MODULATION_SHIFT_MIN,
     VsuChannelEnvelopeData,
+    VsuChannelIntervalData,
     VsuEnvelopeDirection,
     VsuSweepDirection,
     VsuSweepModulationFunction,
@@ -25,7 +26,6 @@ import {
     InstrumentMap,
     MASTER_VOLUME_DEFAULT,
     MASTER_VOLUME_EVENT_MAX,
-    NOTES_LABELS,
     NOTES_LABELS_REVERSED,
     NOTES_SPECTRUM,
     PatternConfig,
@@ -57,6 +57,9 @@ const GB_TICK_RATE = 64;
 const GB_TIMER_RATE = 4096;
 const GB_TIMER_COUNTER_MAX = 256;
 const GB_PERIOD_MAX = 2047;
+const GB_ENVELOPE_PACE_RANGE = 8;
+// the length counter counts at 256 Hz
+const GB_LENGTH_RATE = 256;
 // all channels on both sides
 const GB_PANNING_REGISTER_DEFAULT = 0xFF;
 // the periods of the notes, as in hUGEDriver's note table
@@ -238,6 +241,17 @@ export const convertUgeSong = (song: Song): SoundData => {
         });
     });
 
+    applyTickEffects(song, playback.segments, segmentPatterns, tracks, result.instruments);
+
+    // drop steps which the conversion left without events, like those which only set the default instrument
+    Object.values(result.patterns).forEach(pattern => {
+        Object.keys(pattern.events).forEach(step => {
+            if (Object.keys(pattern.events[parseInt(step)]).length === 0) {
+                delete pattern.events[parseInt(step)];
+            }
+        });
+    });
+
     // add non-empty tracks to song
     tracks.forEach(t => {
         if (Object.keys(t.sequence).length > 0) {
@@ -248,6 +262,25 @@ export const convertUgeSong = (song: Song): SoundData => {
 
     return result;
 };
+
+// hUGETracker's volume sweep change is 8 minus the pace of the envelope, which steps the volume every pace / 64 s,
+// close to the VSU's envelope, which steps it every (step time + 1) * 15.4 ms
+const getEnvelopeStepTime = (volumeSweepChange: number): number => clamp(
+    GB_ENVELOPE_PACE_RANGE - Math.abs(volumeSweepChange) - 1,
+    VSU_ENVELOPE_STEP_TIME_MIN,
+    VSU_ENVELOPE_STEP_TIME_MAX
+);
+
+// The game boy's length counter ends notes after length / 256 s, the VSU's interval after (value + 1) * 3.84 ms. Longer
+// lengths than the interval allows get no interval, their notes get shortened instead, see applyTickEffects.
+const getInterval = (length: number | null): VsuChannelIntervalData => length !== null && length <= VSU_INTERVAL_MAX + 1
+    ? { enabled: true, value: clamp(length - 1, VSU_INTERVAL_MIN, VSU_INTERVAL_MAX) }
+    : { enabled: false, value: 0 };
+
+// the length in ms of notes of the given instrument, if the VSU's interval can not reproduce it
+const getEmulatedLength = (length: number | null): number | undefined => length !== null && length > VSU_INTERVAL_MAX + 1
+    ? length * 1000 / GB_LENGTH_RATE
+    : undefined;
 
 const convertWaveform = (wave: Uint8Array): number[] => {
     const result: number[] = [];
@@ -275,27 +308,14 @@ const convertDutyInstruments = (instruments: DutyInstrument[]): ConvertedInstrum
             enabled: i.volume_sweep_change !== 0,
             initialValue: i.initial_volume,
             repeat: false,
-            stepTime: clamp(
-                Math.ceil((i.volume_sweep_change > 0 ? i.volume_sweep_change : i.volume_sweep_change + 8) / 2) - 1,
-                VSU_ENVELOPE_STEP_TIME_MIN,
-                VSU_ENVELOPE_STEP_TIME_MAX
-            )
+            stepTime: getEnvelopeStepTime(i.volume_sweep_change),
         };
         result.push({
             id: nanoid(),
             instrumentConfig: {
                 color: DUTY_COLORS[index],
                 envelope,
-                interval: {
-                    enabled: i.length !== null,
-                    value: i.length !== null
-                        ? clamp(
-                            i.length,
-                            VSU_INTERVAL_MIN,
-                            VSU_INTERVAL_MAX
-                        )
-                        : 0
-                },
+                interval: getInterval(i.length),
                 modulationData: [
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
                 ],
@@ -346,16 +366,7 @@ const convertWaveInstruments = (instruments: WaveInstrument[], waves: Uint8Array
             instrumentConfig: {
                 color: WAVE_COLORS[index],
                 envelope,
-                interval: {
-                    enabled: i.length !== null,
-                    value: i.length !== null
-                        ? clamp(
-                            i.length,
-                            VSU_INTERVAL_MIN,
-                            VSU_INTERVAL_MAX
-                        )
-                        : 0
-                },
+                interval: getInterval(i.length),
                 modulationData: [
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
                 ],
@@ -392,27 +403,14 @@ const convertNoiseInstruments = (instruments: NoiseInstrument[]): ConvertedInstr
             enabled: (i.volume_sweep_change) !== 0,
             initialValue: Math.round(i.initial_volume * 0.9),
             repeat: false,
-            stepTime: clamp(
-                Math.ceil((i.volume_sweep_change > 0 ? i.volume_sweep_change : i.volume_sweep_change + 8) / 2) - 1,
-                VSU_ENVELOPE_STEP_TIME_MIN,
-                VSU_ENVELOPE_STEP_TIME_MAX
-            )
+            stepTime: getEnvelopeStepTime(i.volume_sweep_change),
         };
         result.push({
             id: nanoid(),
             instrumentConfig: {
                 color: NOISE_COLORS[index],
                 envelope,
-                interval: {
-                    enabled: i.length !== null,
-                    value: i.length !== null
-                        ? clamp(
-                            i.length,
-                            VSU_INTERVAL_MIN,
-                            VSU_INTERVAL_MAX
-                        )
-                        : 0
-                },
+                interval: getInterval(i.length),
                 modulationData: [
                     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
                 ],
@@ -481,19 +479,26 @@ const convertPatterns = (
             }
         }];
 
+        // the ticks per row of each of the pattern's rows
+        const rowTicks: number[] = [];
+        pattern.reduce((ticksPerRow, row) => {
+            rowTicks.push(getTicksPerRow(row, ticksPerRow));
+            return rowTicks[rowTicks.length - 1];
+        }, ticksPerRowAtPatternStarts[index]);
+
         pattern.forEach((tick, tickIndex) => {
             tick.forEach((channelTick, trackIndex) => {
                 const adjustedTickIndex = tickIndex * SUB_NOTE_RESOLUTION;
                 const event: SoundEventMap = {};
 
-                if (channelTick.note !== null) {
+                if (isNoteRow(channelTick, rowTicks[tickIndex])) {
                     // on the game boy, the wave channel sounds an octave lower than the others, since its period spans the
                     // 32 samples of a waveform instead of the 8 steps of a duty cycle. It is kept in the octave of the others
                     // nevertheless, since the VSU can not play the lowest notes, and an octave lower sounds too low on it.
-                    event[SoundEvent.Note] = NOTES_LABELS_REVERSED[clamp(channelTick.note + GB_NOTE_OFFSET, 0, NOTES_SPECTRUM - 1)];
+                    event[SoundEvent.Note] = NOTES_LABELS_REVERSED[clamp(channelTick.note! + GB_NOTE_OFFSET, 0, NOTES_SPECTRUM - 1)];
 
                     let length = 1;
-                    while (pattern[tickIndex + length] && pattern[tickIndex + length][trackIndex].note === null) {
+                    while (pattern[tickIndex + length] && !isNoteRow(pattern[tickIndex + length][trackIndex], rowTicks[tickIndex + length])) {
                         length++;
                     }
                     event[SoundEvent.Duration] = length * SUB_NOTE_RESOLUTION;
@@ -503,18 +508,7 @@ const convertPatterns = (
                     event[SoundEvent.Instrument] = instrumentsLookup[trackIndex][channelTick.instrument].id;
                 }
 
-                if (channelTick.effectcode !== null && channelTick.effectparam !== null) {
-                    // TODO: add support for the missing effects below
-                    switch (channelTick.effectcode) {
-                        case EffectCommandType.Arpeggio: break;
-                        case EffectCommandType.TonePortamento: break;
-                        case EffectCommandType.Vibrato: break;
-                        case EffectCommandType.CallRoutine: break;
-                        case EffectCommandType.NoteDelay: break;
-                        case EffectCommandType.SetDutyCycle: break;
-                        case EffectCommandType.SetSpeed: break;
-                    }
-                }
+                // pitch effects and note delays get applied tick by tick, see applyTickEffects
 
                 if (Object.keys(event).length > 0) {
                     newPattern[trackIndex].patternConfig.events[adjustedTickIndex] = event;
@@ -523,7 +517,7 @@ const convertPatterns = (
         });
 
         newPattern.forEach((convertedPattern, trackIndex) =>
-            applyNoteCutsAndSlides(pattern, trackIndex, convertedPattern.patternConfig.events, ticksPerRowAtPatternStarts[index])
+            applyNoteCuts(pattern, trackIndex, convertedPattern.patternConfig.events, rowTicks)
         );
 
         result.push(newPattern);
@@ -548,46 +542,31 @@ const removeNote = (events: EventsMap, step: number): void => {
     }
 };
 
-// the note slide in semitones that comes closest to changing the given note's period by the given amount
-const getNoteSlide = (gbNote: number, periodChange: number, noteLabel: string): number => {
-    const period = GB_NOTE_PERIODS[clamp(gbNote, 0, GB_NOTE_PERIODS.length - 1)];
-    const targetPeriod = clamp(period + periodChange, 0, GB_PERIOD_MAX);
-    // the frequency is proportional to 1 / (2048 - period)
-    const semitones = Math.round(12 * Math.log2((GB_PERIOD_MAX + 1 - period) / (GB_PERIOD_MAX + 1 - targetPeriod)));
-    // the target note must exist, notes are sorted from highest to lowest
-    const noteIndex = NOTES_LABELS.indexOf(noteLabel);
+// Whether a note starts in the given cell. Tone portamentos (3xx) slide the playing note towards their note instead, and note
+// delays (7xx) of 0 ticks or of at least a row's ticks never play theirs.
+const isNoteRow = (cell: PatternCell, ticksPerRow: number): boolean =>
+    cell.note !== null &&
+    cell.effectcode !== EffectCommandType.TonePortamento &&
+    !(cell.effectcode === EffectCommandType.NoteDelay && (!cell.effectparam || cell.effectparam >= ticksPerRow));
 
-    return clamp(semitones, noteIndex - (NOTES_SPECTRUM - 1), noteIndex);
-};
+// the tick of its row on which the given cell ends the playing note, if it does
+const getNoteCutTick = (cell: PatternCell, ticksPerRow: number): number | undefined =>
+    cell.effectcode === EffectCommandType.NoteCut && cell.effectparam !== null && cell.effectparam < ticksPerRow
+        ? cell.effectparam
+        : cell.effectcode === EffectCommandType.SetVolume && cell.effectparam !== null && (cell.effectparam & 0x0F) === 0
+            ? 0
+            : undefined;
 
 // Note cuts (Exx) end the playing note on tick xx of their row, like setting the volume to 0 (C00) does on the first one.
-// Portamentos (1xx, 2xx) change the playing note's period by xx on every but the first tick of their row, which becomes a
-// note slide over the whole note, which changes the pitch once per tick, too. Both only work within the pattern.
-const applyNoteCutsAndSlides = (pattern: PatternCell[][], trackIndex: number, events: EventsMap, ticksPerRowAtStart: number): void => {
-    let ticksPerRow = ticksPerRowAtStart;
+// This only works within the pattern, as notes end with their pattern in the editor.
+const applyNoteCuts = (pattern: PatternCell[][], trackIndex: number, events: EventsMap, rowTicks: number[]): void => {
     let noteRow = -1;
-    let noteTicksPerRow = ticksPerRow;
-    let periodChange = 0;
-
-    const applySlide = () => {
-        const event = events[noteRow * SUB_NOTE_RESOLUTION];
-        if (noteRow > -1 && periodChange !== 0 && event?.[SoundEvent.Note] !== undefined) {
-            const noteSlide = getNoteSlide(pattern[noteRow][trackIndex].note!, periodChange, event[SoundEvent.Note]);
-            if (noteSlide !== 0) {
-                event[SoundEvent.NoteSlide] = noteSlide;
-                event[SoundEvent.NoteSlideSteps] = noteTicksPerRow;
-            }
-        }
-        periodChange = 0;
-    };
 
     pattern.forEach((row, rowIndex) => {
-        ticksPerRow = getTicksPerRow(row, ticksPerRow);
+        const ticksPerRow = rowTicks[rowIndex];
         const cell = row[trackIndex];
-        if (cell.note !== null) {
-            applySlide();
+        if (isNoteRow(cell, ticksPerRow)) {
             noteRow = rowIndex;
-            noteTicksPerRow = ticksPerRow;
         }
 
         const noteStep = noteRow * SUB_NOTE_RESOLUTION;
@@ -597,18 +576,7 @@ const applyNoteCutsAndSlides = (pattern: PatternCell[][], trackIndex: number, ev
             return;
         }
 
-        let cutTick: number | undefined;
-        if (cell.effectcode === EffectCommandType.NoteCut && cell.effectparam !== null && cell.effectparam < ticksPerRow) {
-            cutTick = cell.effectparam;
-        } else if (cell.effectcode === EffectCommandType.SetVolume && cell.effectparam !== null && (cell.effectparam & 0x0F) === 0) {
-            cutTick = 0;
-        } else if (
-            (cell.effectcode === EffectCommandType.PortamentoUp || cell.effectcode === EffectCommandType.PortamentoDown) &&
-            cell.effectparam !== null && trackIndex !== NOISE_TRACK_INDEX
-        ) {
-            periodChange += (cell.effectcode === EffectCommandType.PortamentoUp ? 1 : -1) * cell.effectparam * (ticksPerRow - 1);
-        }
-
+        const cutTick = getNoteCutTick(cell, ticksPerRow);
         if (cutTick !== undefined) {
             const duration = rowStep + Math.round(cutTick * SUB_NOTE_RESOLUTION / ticksPerRow) - noteStep;
             if (duration > 0) {
@@ -616,11 +584,9 @@ const applyNoteCutsAndSlides = (pattern: PatternCell[][], trackIndex: number, ev
             } else {
                 removeNote(events, noteStep);
                 noteRow = -1;
-                periodChange = 0;
             }
         }
     });
-    applySlide();
 };
 
 // Set master volume (5xy) writes the game boy's master volume register, which scales all channels by (x + 1) / 8 on the
@@ -778,6 +744,11 @@ const getSegmentPatterns = (segments: PlaybackSegment[], patternsLookup: Convert
                     events: Object.fromEntries(Object.entries(convertedPattern.patternConfig.events)
                         .map(([step, event]) => [parseInt(step) - startStep, { ...event }] as const)
                         .filter(([step]) => step >= 0 && step < size * SUB_NOTE_RESOLUTION)
+                        // notes end with the copy, as they do with any pattern in the editor
+                        .map(([step, event]) => [step, event[SoundEvent.Duration] !== undefined
+                            ? { ...event, [SoundEvent.Duration]: Math.min(event[SoundEvent.Duration], size * SUB_NOTE_RESOLUTION - step) }
+                            : event
+                        ] as const)
                     ),
                 },
             }));
@@ -914,12 +885,15 @@ const getTicksPerRowAtPatternStarts = (song: Song, segments: PlaybackSegment[]):
     return result;
 };
 
+// the duration of a tick in ms
+const getTickDuration = (song: Song): number => song.timer_enabled
+    ? (GB_TIMER_COUNTER_MAX - song.timer_divider) * 1000 / GB_TIMER_RATE
+    : 1000 / GB_TICK_RATE;
+
 // The duration of a row in ms is the editor's tempo. Set speed effects (Fxx) change the number of ticks per row, which
 // become tempo events, while the sound's tempo is the one at its start.
 const applyTempoEffects = (song: Song, segments: PlaybackSegment[], soundData: SoundData): void => {
-    const tickDuration = song.timer_enabled
-        ? (GB_TIMER_COUNTER_MAX - song.timer_divider) * 1000 / GB_TIMER_RATE
-        : 1000 / GB_TICK_RATE;
+    const tickDuration = getTickDuration(song);
     // as close as the timer resolution allows
     const getTempo = (ticks: number) => snapTempo(ticks * tickDuration, soundData.timerResolution);
 
@@ -976,6 +950,14 @@ const getVolumeFromGbVolume = (gbVolume: number, trackIndex: number): number => 
     }).volume;
 };
 
+// the volume register values (0-15) the instruments of each channel start with
+const getGbInstrumentVolumes = (song: Song): number[][] => [
+    song.duty_instruments.map(i => i.initial_volume),
+    song.duty_instruments.map(i => i.initial_volume),
+    song.wave_instruments.map(i => WAVE_CHANNEL_VOLUME_LOOKUP[i.volume]),
+    song.noise_instruments.map(i => i.initial_volume),
+];
+
 // Set volume (Cxy) and volume slide (Axy) effects change the volume register on the row's first tick, the latter relative
 // to its current value, and setting an instrument resets it. In the editor, a volume event lasts until a note's instrument
 // differs from the previous note's one, which is the track's default instrument for notes without one. So the effects have
@@ -989,12 +971,7 @@ const applyVolumeEffects = (
     instrumentsLookup: ConvertedInstrument[][],
     instruments: InstrumentMap,
 ): void => {
-    const gbInstrumentVolumes = [
-        song.duty_instruments.map(i => i.initial_volume),
-        song.duty_instruments.map(i => i.initial_volume),
-        song.wave_instruments.map(i => WAVE_CHANNEL_VOLUME_LOOKUP[i.volume]),
-        song.noise_instruments.map(i => i.initial_volume),
-    ];
+    const gbInstrumentVolumes = getGbInstrumentVolumes(song);
     // instruments with an envelope that grows are audible even when starting at volume 0
     const gbInstrumentGrows = [
         song.duty_instruments.map(i => i.volume_sweep_change > 0),
@@ -1042,7 +1019,7 @@ const applyVolumeEffects = (
                 if (hasVolumeEffect) {
                     gbVolume = cell.effectcode === EffectCommandType.SetVolume
                         ? cell.effectparam! & 0x0F
-                        : clamp(gbVolume - (cell.effectparam! & 0x0F) + (cell.effectparam! >> 4), 0, GB_VOLUME_MAX);
+                        : clamp(Math.max(gbVolume - (cell.effectparam! & 0x0F), 0) + (cell.effectparam! >> 4), 0, GB_VOLUME_MAX);
                     volumeEffectActive = true;
                 }
 
@@ -1090,6 +1067,404 @@ const applyVolumeEffects = (
                     editorVolume = targetVolume;
                 }
             });
+        });
+    });
+};
+
+// the game boy's instrument tables, which hUGETracker calls subpatterns, have 32 rows, see getTable
+const GB_TABLE_ROWS = 32;
+// table notes are offsets to the playing note, by which much they are higher than this
+const GB_TABLE_NOTE_OFFSET_ZERO = 36;
+// noise macros, which older songs have instead of tables, have 6 steps, and wrap at 7 ticks at most
+const GB_NOISE_MACRO_WRAP_MAX = 7;
+
+interface TableRow {
+    note: number | null
+    // the row to continue with, plus one, or 0 for the next row
+    jump: number
+    effectcode: number | null
+    effectparam: number | null
+}
+
+const EMPTY_TABLE_ROW: TableRow = { note: null, jump: 0, effectcode: null, effectparam: null };
+
+// The table of an instrument, as GB Studio exports it for hUGEDriver: with its first 32 rows, of which the last one jumps
+// back to the first, unless it has no jump at all. Noise macros become tables like GB Studio converts them.
+const getTable = (instrument: DutyInstrument | WaveInstrument | NoiseInstrument | undefined, ticksPerRow: number): TableRow[] | undefined => {
+    if (!instrument) {
+        return undefined;
+    }
+
+    if (instrument.subpattern_enabled) {
+        return instrument.subpattern.slice(0, GB_TABLE_ROWS).map((cell, rowIndex) => ({
+            note: cell.note,
+            jump: rowIndex === GB_TABLE_ROWS - 1 && cell.jump !== null ? 1 : (cell.jump ?? 0),
+            effectcode: cell.effectcode,
+            effectparam: cell.effectparam,
+        }));
+    }
+
+    // older songs have noise macros instead of tables
+    // eslint-disable-next-line deprecation/deprecation
+    const noiseMacro = (instrument as NoiseInstrument).noise_macro;
+    if (noiseMacro?.some(value => value !== 0)) {
+        const table: TableRow[] = [...Array(GB_TABLE_ROWS)].map(() => ({ ...EMPTY_TABLE_ROW }));
+        noiseMacro.forEach((value, index) => {
+            table[index + 1].note = value + GB_TABLE_NOTE_OFFSET_ZERO;
+        });
+        const wrapPoint = clamp(ticksPerRow, 1, GB_NOISE_MACRO_WRAP_MAX);
+        table[wrapPoint - 1].jump = wrapPoint;
+        return table;
+    }
+
+    return undefined;
+};
+
+const getNotePeriod = (note: number): number => GB_NOTE_PERIODS[clamp(note, 0, GB_NOTE_PERIODS.length - 1)];
+
+// the pitch in semitones of the given period, relative to an arbitrary reference, as the frequency is proportional to 1 / (2048 - period)
+const getPeriodPitch = (period: number): number => -12 * Math.log2(GB_PERIOD_MAX + 1 - clamp(period, 0, GB_PERIOD_MAX));
+
+// the state of a channel of hUGEDriver
+interface ChannelState {
+    // the note the pattern played last, which arpeggios, vibratos and tables relate to
+    note: number
+    // the period of the duty and wave channels
+    period: number
+    // the note the noise channel's frequency got set from
+    noiseNote: number
+    // the period a tone portamento slides towards
+    target: number
+    table?: TableRow[]
+    tableRow: number
+    instrument: number
+    gbVolume: number
+    // whether a set volume (Cxy) or volume slide (Axy) effect changed the volume since the last instrument got set
+    volumeEffectActive: boolean
+    // the volume the table set last, if it changed the volume since the editor's volume last matched the game boy's one
+    tableVolume?: number
+}
+
+// a note of the editor, which plays
+interface SoundingNote {
+    // the events of the pattern which has the note
+    events: EventsMap
+    step: number
+    // the step within the song
+    globalStep: number
+    // the pitch of the note it plays, which pitch offsets relate to
+    basePitch: number
+    pitchOffset: number
+    // whether this is the first time the note's pattern plays, as patterns used more than once keep the events of their first occurence
+    writable: boolean
+    // the step within the song at which the note's pattern ends, which notes must not reach beyond
+    patternEnd: number
+    // how much longer the instrument's length lets it play, if the VSU's interval does not take care of that
+    lengthLeft?: number
+}
+
+const getNoteEnd = (note: SoundingNote): number =>
+    note.globalStep + (note.events[note.step]?.[SoundEvent.Note] !== undefined ? note.events[note.step][SoundEvent.Duration] ?? 0 : 0);
+
+const setNoteEnd = (note: SoundingNote, globalStep: number): void => {
+    const event = note.events[note.step];
+    const end = Math.min(globalStep, note.patternEnd);
+    if (note.writable && event?.[SoundEvent.Note] !== undefined && end > note.globalStep) {
+        event[SoundEvent.Duration] = end - note.globalStep;
+    }
+};
+
+// moves the note at the given step to the other one, keeping the pitch offsets of the playing note
+const moveNote = (events: EventsMap, fromStep: number, toStep: number): void => {
+    const { [SoundEvent.PitchOffset]: pitchOffset, ...noteEvents } = events[fromStep];
+    const duration = (noteEvents[SoundEvent.Duration] ?? 0) - (toStep - fromStep);
+    if (pitchOffset !== undefined) {
+        events[fromStep] = { [SoundEvent.PitchOffset]: pitchOffset };
+    } else {
+        delete events[fromStep];
+    }
+    if (duration > 0) {
+        events[toStep] = {
+            ...events[toStep],
+            ...noteEvents,
+            [SoundEvent.Duration]: duration,
+        };
+    }
+};
+
+// Plays the song like hUGEDriver does, tick by tick, to reproduce what the editor's events can not express on their own:
+// - Pitch effects change the playing note's pitch on some or all ticks of their row: arpeggios (0xy), portamentos (1xx, 2xx),
+//   tone portamentos (3xx), which slide the playing note towards their note instead of playing it, and vibratos (4xy).
+//   Instruments' tables (subpatterns) do so on every tick, with notes relative to the played one and effects. All of them
+//   become pitch offset events wherever the pitch changes.
+// - Note delays (7xx) start their note on tick xx of their row.
+// - Instruments with longer lengths than the VSU's interval allows end their notes after that long.
+// - Set volume effects (Cxy) of tables change the volume tick by tick.
+// Patterns used more than once keep the events of their first occurence.
+const applyTickEffects = (
+    song: Song,
+    segments: PlaybackSegment[],
+    segmentPatterns: ConvertedPattern[][],
+    tracks: TrackConfig[],
+    instruments: InstrumentMap,
+): void => {
+    const tickDuration = getTickDuration(song);
+    const gbInstruments: (DutyInstrument | WaveInstrument | NoiseInstrument)[][] = [
+        song.duty_instruments,
+        song.duty_instruments,
+        song.wave_instruments,
+        song.noise_instruments,
+    ];
+    const tables = gbInstruments.map(channelInstruments => channelInstruments.map(i => getTable(i, song.ticks_per_row)));
+    const emulatedLengths = gbInstruments.map(channelInstruments => channelInstruments.map(i => getEmulatedLength(i.length)));
+    const gbInstrumentVolumes = getGbInstrumentVolumes(song);
+
+    const states: ChannelState[] = tracks.map(() => ({
+        note: 0,
+        period: 0,
+        noiseNote: 0,
+        target: 0,
+        tableRow: 0,
+        instrument: -1,
+        gbVolume: GB_VOLUME_MAX,
+        volumeEffectActive: false,
+    }));
+    const soundingNotes: (SoundingNote | undefined)[] = tracks.map(() => undefined);
+    const visitedPatternIds = tracks.map(() => new Set<string>());
+    // hUGEDriver's global tick counter, which arpeggios and vibratos use
+    let counter = 0;
+    let ticksPerRow = song.ticks_per_row;
+
+    const setChannelNote = (state: ChannelState, trackIndex: number, note: number): void => {
+        if (trackIndex === NOISE_TRACK_INDEX) {
+            state.noiseNote = note;
+        } else {
+            state.period = getNotePeriod(note);
+        }
+    };
+
+    const getChannelPitch = (state: ChannelState, trackIndex: number): number => trackIndex === NOISE_TRACK_INDEX
+        ? state.noiseNote
+        : getPeriodPitch(state.period);
+
+    // the pitch effects, on the given tick of their row, or on every tick, when run by a table
+    const applyPitchEffect = (state: ChannelState, trackIndex: number, code: number, param: number, tick: number, fromTable: boolean): void => {
+        const isNoise = trackIndex === NOISE_TRACK_INDEX;
+        switch (code) {
+            case EffectCommandType.Arpeggio: {
+                if (param === 0) {
+                    return;
+                }
+                const phase = ((counter - 1) & 0xFF) % 3;
+                setChannelNote(state, trackIndex, state.note + (phase === 0 ? param & 0x0F : phase === 1 ? param >> 4 : 0));
+                return;
+            }
+            case EffectCommandType.PortamentoUp:
+            case EffectCommandType.PortamentoDown:
+                if (!isNoise && (tick > 0 || fromTable)) {
+                    state.period += code === EffectCommandType.PortamentoUp ? param : -param;
+                }
+                return;
+            case EffectCommandType.TonePortamento:
+                if (isNoise || fromTable) {
+                    return;
+                }
+                if (tick === 0) {
+                    state.target = getNotePeriod(state.note);
+                } else if (state.period < state.target) {
+                    state.period = Math.min(state.period + param, state.target);
+                } else if (state.period > state.target) {
+                    state.period = Math.max(state.period - param, state.target);
+                }
+                return;
+            case EffectCommandType.Vibrato:
+                if (!isNoise && (tick > 0 || fromTable)) {
+                    const basePeriod = getNotePeriod(state.note);
+                    state.period = (counter & (param >> 4)) === 0 ? basePeriod + (param & 0x0F) : basePeriod;
+                }
+                return;
+        }
+    };
+
+    segments.forEach((segment, segmentIndex) => {
+        const isFirstVisit = tracks.map((track, trackIndex) => {
+            const id = segmentPatterns[segmentIndex][trackIndex].id;
+            const result = !visitedPatternIds[trackIndex].has(id);
+            visitedPatternIds[trackIndex].add(id);
+            return result;
+        });
+
+        // the events of the segment's pattern to write to, which has to be in the sequence for that
+        const getWritableEvents = (trackIndex: number): EventsMap | undefined => {
+            const convertedPattern = segmentPatterns[segmentIndex][trackIndex];
+            const sequence = tracks[trackIndex].sequence;
+            if (!isFirstVisit[trackIndex] || tracks[trackIndex].instrument === '') {
+                return undefined;
+            }
+            if (sequence[segment.startColumn] === undefined) {
+                sequence[segment.startColumn] = convertedPattern.id;
+            }
+            return sequence[segment.startColumn] === convertedPattern.id ? convertedPattern.patternConfig.events : undefined;
+        };
+
+        forEachSegmentRow(song, segment, (row, rowStep, column) => {
+            ticksPerRow = getTicksPerRow(row, ticksPerRow);
+            const rowGlobalStep = column * SUB_NOTE_RESOLUTION;
+
+            for (let tick = 0; tick < ticksPerRow; tick++) {
+                const tickOffset = Math.round(tick * SUB_NOTE_RESOLUTION / ticksPerRow);
+                const step = rowStep + tickOffset;
+                const globalStep = rowGlobalStep + tickOffset;
+
+                row.forEach((cell, trackIndex) => {
+                    if (trackIndex >= tracks.length) {
+                        return;
+                    }
+                    const state = states[trackIndex];
+                    const events = segmentPatterns[segmentIndex][trackIndex].patternConfig.events;
+                    const code = cell.effectcode ?? 0;
+                    const param = cell.effectparam ?? 0;
+                    const hasEffect = cell.effectcode !== null && !(code === 0 && param === 0);
+                    let sounding = soundingNotes[trackIndex];
+                    let trigger = false;
+                    let syncVolume = false;
+
+                    if (tick === 0) {
+                        if (cell.note !== null) {
+                            state.note = cell.note;
+                            // the period of a delayed note gets written once it starts, the playing note keeps its pitch until then
+                            if (code !== EffectCommandType.TonePortamento && code !== EffectCommandType.NoteDelay) {
+                                setChannelNote(state, trackIndex, cell.note);
+                            }
+                        }
+                        if (cell.instrument !== null) {
+                            state.instrument = cell.instrument;
+                            state.table = tables[trackIndex][cell.instrument];
+                            state.tableRow = 0;
+                            state.gbVolume = gbInstrumentVolumes[trackIndex][cell.instrument] ?? state.gbVolume;
+                            state.volumeEffectActive = false;
+                        }
+                        const hasVolumeEffect = cell.effectparam !== null && (
+                            code === EffectCommandType.SetVolume ||
+                            code === EffectCommandType.VolumeSlide && trackIndex !== WAVE_TRACK_INDEX
+                        );
+                        if (hasVolumeEffect) {
+                            state.gbVolume = code === EffectCommandType.SetVolume
+                                ? param & 0x0F
+                                : clamp(Math.max(state.gbVolume - (param & 0x0F), 0) + (param >> 4), 0, GB_VOLUME_MAX);
+                            state.volumeEffectActive = true;
+                        }
+                        trigger = isNoteRow(cell, ticksPerRow) && code !== EffectCommandType.NoteDelay;
+                        syncVolume = state.tableVolume !== undefined && (trigger || (hasVolumeEffect && cell.note === null));
+                        if (hasEffect) {
+                            applyPitchEffect(state, trackIndex, code, param, tick, false);
+                        }
+                    } else if (param !== 0) {
+                        if (code === EffectCommandType.NoteDelay) {
+                            trigger = tick === param && isNoteRow(cell, ticksPerRow);
+                            syncVolume = trigger && state.tableVolume !== undefined;
+                        } else {
+                            applyPitchEffect(state, trackIndex, code, param, tick, false);
+                        }
+                    }
+
+                    if (trigger) {
+                        if (tick > 0) {
+                            setChannelNote(state, trackIndex, state.note);
+                        }
+                        if (tick > 0 && isFirstVisit[trackIndex] && events[rowStep]?.[SoundEvent.Note] !== undefined) {
+                            moveNote(events, rowStep, step);
+                            // the playing note goes on until the delayed one starts, as far as its pattern lasts
+                            if (sounding && getNoteEnd(sounding) === rowGlobalStep) {
+                                setNoteEnd(sounding, globalStep);
+                            }
+                        }
+                        sounding = events[step]?.[SoundEvent.Note] !== undefined
+                            ? {
+                                events,
+                                step,
+                                globalStep,
+                                basePitch: trackIndex === NOISE_TRACK_INDEX ? state.note : getPeriodPitch(getNotePeriod(state.note)),
+                                pitchOffset: 0,
+                                writable: isFirstVisit[trackIndex],
+                                patternEnd: (segment.startColumn + segment.endRow - segment.startRow + 1) * SUB_NOTE_RESOLUTION,
+                                lengthLeft: emulatedLengths[trackIndex][state.instrument],
+                            }
+                            : undefined;
+                        soundingNotes[trackIndex] = sounding;
+                    }
+
+                    // the editor's volume matches the game boy's one again once a note or a volume effect sets it explicitly
+                    if (syncVolume) {
+                        const writableEvents = getWritableEvents(trackIndex);
+                        const instrumentId = events[step]?.[SoundEvent.Instrument] ?? tracks[trackIndex].instrument;
+                        const volume = state.volumeEffectActive
+                            ? getVolumeFromGbVolume(state.gbVolume, trackIndex)
+                            : instruments[instrumentId]?.volume;
+                        if (writableEvents && volume !== undefined && sounding && globalStep < getNoteEnd(sounding)) {
+                            writableEvents[step] = { ...writableEvents[step], [SoundEvent.Volume]: volume };
+                        }
+                        state.tableVolume = undefined;
+                    }
+
+                    // the table goes on on every tick, even after the note ended
+                    if (state.table) {
+                        const tableRow = state.table[state.tableRow] ?? EMPTY_TABLE_ROW;
+                        state.tableRow = (state.tableRow + 1) & 0xFF;
+                        if (tableRow.jump !== 0) {
+                            state.tableRow = tableRow.jump - 1;
+                        }
+                        if (tableRow.note !== null) {
+                            setChannelNote(state, trackIndex, state.note + tableRow.note - GB_TABLE_NOTE_OFFSET_ZERO);
+                        }
+                        if (tableRow.effectcode !== null && tableRow.effectparam !== null) {
+                            if (tableRow.effectcode === EffectCommandType.SetVolume) {
+                                state.gbVolume = tableRow.effectparam & 0x0F;
+                                state.volumeEffectActive = true;
+                                const volume = getVolumeFromGbVolume(state.gbVolume, trackIndex);
+                                const writableEvents = getWritableEvents(trackIndex);
+                                if (volume !== state.tableVolume && writableEvents && sounding && globalStep < getNoteEnd(sounding)) {
+                                    writableEvents[step] = { ...writableEvents[step], [SoundEvent.Volume]: volume };
+                                    state.tableVolume = volume;
+                                }
+                            } else {
+                                applyPitchEffect(state, trackIndex, tableRow.effectcode, tableRow.effectparam, tick, true);
+                            }
+                        }
+                    }
+
+                    if (!sounding) {
+                        return;
+                    }
+
+                    // instruments' lengths, which the VSU's interval can not reproduce
+                    if (sounding.lengthLeft !== undefined) {
+                        if (sounding.lengthLeft < tickDuration) {
+                            const end = globalStep + Math.round(sounding.lengthLeft / tickDuration * SUB_NOTE_RESOLUTION / ticksPerRow);
+                            if (end < getNoteEnd(sounding)) {
+                                setNoteEnd(sounding, end);
+                            }
+                            sounding.lengthLeft = undefined;
+                        } else {
+                            sounding.lengthLeft -= tickDuration;
+                        }
+                    }
+
+                    if (globalStep >= getNoteEnd(sounding)) {
+                        return;
+                    }
+                    const pitchOffset = Math.round((getChannelPitch(state, trackIndex) - sounding.basePitch) * 1000) / 1000;
+                    if (pitchOffset !== sounding.pitchOffset) {
+                        const writableEvents = getWritableEvents(trackIndex);
+                        if (writableEvents) {
+                            writableEvents[step] = { ...writableEvents[step], [SoundEvent.PitchOffset]: pitchOffset };
+                        }
+                        sounding.pitchOffset = pitchOffset;
+                    }
+                });
+
+                counter = (counter + 1) & 0xFF;
+            }
         });
     });
 };

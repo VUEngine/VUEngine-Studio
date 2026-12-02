@@ -116,7 +116,7 @@ nodeOptions.plugins.push(copy({
             to: backendEmulatorDir
         },
         {
-            from: globOf(vueportRoot, 'src', 'data', 'patches', '**', '*'),
+            from: globOf(vueportRoot, '..', '..', 'data', 'patches', '**', '*'),
             to: path.join(backendEmulatorDir, 'patches')
         }
     ]

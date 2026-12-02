@@ -53,6 +53,8 @@ interface Keyframe {
 type KeyframeMap = Record<number, Keyframe>;
 
 const KEYFRAME_DURATION_MAX = 0xFFFF;
+// the frequency registers hold 11 bit values
+const FREQUENCY_REGISTER_RANGE = 2048;
 
 interface TrackKeyframes {
     keyframeMap: KeyframeMap,
@@ -420,6 +422,49 @@ const applyNoteSlide = (
     return result;
 };
 
+const getOffsetFrequency = (frequency: number, semitones: number): number =>
+    clamp(Math.round(FREQUENCY_REGISTER_RANGE - (FREQUENCY_REGISTER_RANGE - frequency) / Math.pow(2, semitones / 12)), 0, FREQUENCY_REGISTER_RANGE - 1);
+
+const applyPitchOffsets = (
+    trackEventsMap: EventsMapWithArtificialNotes,
+): EventsMapWithArtificialNotes => {
+    const result: EventsMapWithArtificialNotes = deepClone(trackEventsMap);
+
+    const sortedSteps: number[] = Object.keys(result)
+        .map(step => parseInt(step))
+        .sort((a, b) => a - b);
+    let noteFrequency: number | undefined;
+    let noteInstrumentId: string | undefined;
+    sortedSteps.forEach(step => {
+        const stepEvents = result[step];
+        if (stepEvents[SoundEvent.Note] !== undefined && !stepEvents.artificial) {
+            noteFrequency = stepEvents[SoundEvent.Note];
+            noteInstrumentId = stepEvents[SoundEvent.Instrument];
+        } else if (stepEvents.muted) {
+            noteFrequency = undefined;
+        }
+
+        const pitchOffset = stepEvents[SoundEvent.PitchOffset];
+        if (pitchOffset === undefined) {
+            return;
+        }
+        delete stepEvents[SoundEvent.PitchOffset];
+        if (noteFrequency === undefined) {
+            return;
+        }
+
+        if (stepEvents[SoundEvent.Note] === undefined || stepEvents.artificial) {
+            stepEvents.artificial = true;
+            if (noteInstrumentId) {
+                stepEvents[SoundEvent.Instrument] = noteInstrumentId;
+            }
+        }
+        stepEvents[SoundEvent.Note] = getOffsetFrequency(noteFrequency, pitchOffset);
+    });
+
+    return result;
+};
+
 // interpret events, transform to actual register values
 const transformToKeyframes = (
     trackEventsMap: EventsMapWithArtificialNotes,
@@ -722,23 +767,15 @@ export const getTrackKeyframes = (
     modulationDataRegistry: ModulationData[],
     soundData: SoundData
 ): TrackKeyframesPrepared => {
-    // console.log('-----------------------------------------------------');
     let trackEventsMap = mergePatterns(track, soundData.patterns, totalSize);
-    // console.log('mergePatterns', deepClone(trackEventsMap));
     trackEventsMap = filterEmptyEvents(trackEventsMap);
-    // console.log('filterEmptyEvents', deepClone(trackEventsMap));
     trackEventsMap = applyGlobalEvents(trackEventsMap, soundData.events, totalSize);
-    // console.log('applyGlobalEvents', deepClone(trackEventsMap));
     trackEventsMap = applyTrackInitialMute(trackEventsMap);
-    // console.log('applyTrackInitialMute', deepClone(trackEventsMap));
     trackEventsMap = applyTrackInitialInstrument(trackEventsMap, track.instrument);
-    // console.log('applyTrackInitialInstrument', deepClone(trackEventsMap));
     trackEventsMap = notesToFrequencies(trackEventsMap);
-    // console.log('notesToFrequencies', deepClone(trackEventsMap));
     trackEventsMap = applyNoteDuration(trackEventsMap, totalSize);
-    // console.log('applyNoteDuration', deepClone(trackEventsMap));
     trackEventsMap = applyNoteSlide(trackEventsMap);
-    // console.log('applyNoteSlide', deepClone(trackEventsMap));
+    trackEventsMap = applyPitchOffsets(trackEventsMap);
 
     let trackKeyframes = transformToKeyframes(
         trackEventsMap,
@@ -750,16 +787,11 @@ export const getTrackKeyframes = (
         waveformRegistry,
         modulationDataRegistry
     );
-    // console.log('transformToKeyframes', deepClone(trackKeyframes));
     trackKeyframes = reduceKeyframes(trackKeyframes);
-    // console.log('reduceKeyframes', deepClone(trackKeyframes));
     trackKeyframes = applyLoopPoint(trackKeyframes, loopPoint);
-    // console.log('applyLoopPoint', deepClone(trackKeyframes));
 
     let trackKeyframesPrepared = transformToKeyframesPrepared(trackKeyframes, track.type, soundData);
-    // console.log('transformToKeyframesPrepared', deepClone(trackKeyframesPrepared));
     trackKeyframesPrepared = setStartEvent(trackKeyframesPrepared, track.type);
-    // console.log('setStartEvent', deepClone(trackKeyframesPrepared));
 
     return trackKeyframesPrepared;
 };

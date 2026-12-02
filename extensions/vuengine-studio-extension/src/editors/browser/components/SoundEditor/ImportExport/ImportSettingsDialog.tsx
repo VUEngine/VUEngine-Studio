@@ -5,6 +5,7 @@ import styled from 'styled-components';
 import AdvancedSelect from '../../Common/Base/AdvancedSelect';
 import Checkbox from '../../Common/Base/Checkbox';
 import HContainer from '../../Common/Base/HContainer';
+import Input from '../../Common/Base/Input';
 import RadioSelect from '../../Common/Base/RadioSelect';
 import VContainer from '../../Common/Base/VContainer';
 import { DataSection } from '../../Common/CommonTypes';
@@ -57,11 +58,13 @@ const ColoredDiv = styled.div`
 export enum ImportMode {
     Overwrite = 'overwrite',
     Add = 'add',
+    NewFile = 'newFile',
 }
 
 export const IMPORT_MODE_LABELS = {
     [ImportMode.Overwrite]: nls.localize('vuengine/editors/sound/importMode/overwrite', 'Overwrite'),
     [ImportMode.Add]: nls.localize('vuengine/editors/sound/importMode/add', 'Add Selected Tracks'),
+    [ImportMode.NewFile]: nls.localize('vuengine/editors/sound/importMode/newFile', 'New File'),
 };
 
 export interface ImportSettings {
@@ -73,6 +76,7 @@ export interface ImportSettings {
     }[]
     fileUri?: URI
     importMode: ImportMode
+    newFileName: string
     removeUnusedPatterns: boolean
     removeUnusedInstruments: boolean
     cleanDuplicatePatterns: boolean
@@ -101,6 +105,7 @@ export const DEFAULT_IMPORT_SETTINGS: ImportSettings = {
     },
     trackSettings: [],
     importMode: ImportMode.Overwrite,
+    newFileName: '',
     removeUnusedPatterns: true,
     removeUnusedInstruments: true,
     cleanDuplicatePatterns: true,
@@ -208,6 +213,14 @@ export default function ImportSettingsDialog(props: ImportSettingsDialogProps): 
                                 onChange={options => setImportSettings(prev => ({ ...prev, importMode: options[0].value as ImportMode }))}
                             />
                         </div>
+                        {importSettings.importMode === ImportMode.NewFile &&
+                            <Input
+                                label={nls.localize('vuengine/editors/sound/newFileName', 'File Name')}
+                                value={importSettings.newFileName}
+                                setValue={v => setImportSettings(prev => ({ ...prev, newFileName: v as string }))}
+                                placeholder={importSettings.fileUri.path.name}
+                            />
+                        }
                     </VContainer>
                     <VContainer>
                         <label>{nls.localizeByDefault('Options')}</label>

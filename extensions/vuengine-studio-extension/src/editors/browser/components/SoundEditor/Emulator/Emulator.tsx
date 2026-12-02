@@ -128,14 +128,22 @@ export default function Emulator(props: EmulatorProps): React.JSX.Element {
 
     const songOptions = () => ({ trackSettings, playRangeStart, playRangeEnd });
 
-    // the song's position in ticks, carried over to the changed sound, whose tempo might differ
-    const getContinuationTick = async (player: SoundPlayer): Promise<number> => {
+    const getContinuationTick = async (player: SoundPlayer): Promise<number | undefined> => {
         const previousSoundData = songSoundData.current;
-        if (!previousSoundData) {
-            return startTickFor(currentPlayerPosition);
+        const status = previousSoundData ? await player.readStatus() : undefined;
+        let step = previousSoundData && status && player.isCurrent(status)
+            ? getStepAtTicks(getTempoSegments(previousSoundData), getTimerResolution(previousSoundData), status.totalElapsedTicks)
+            : Math.max(0, currentPlayerPosition) * SUB_NOTE_RESOLUTION;
+
+        const endStep = soundData.size * SUB_NOTE_RESOLUTION;
+        if (step >= endStep) {
+            if (!soundData.loop || endStep === 0) {
+                return undefined;
+            }
+            const loopStep = soundData.loopPoint < soundData.size ? soundData.loopPoint * SUB_NOTE_RESOLUTION : 0;
+            step = loopStep + (step - endStep) % (endStep - loopStep);
         }
-        const { totalElapsedTicks } = await player.readStatus();
-        const step = getStepAtTicks(getTempoSegments(previousSoundData), getTimerResolution(previousSoundData), totalElapsedTicks);
+
         return getTicksAtStep(getTempoSegments(soundData), getTimerResolution(soundData), step);
     };
 
@@ -147,7 +155,11 @@ export default function Emulator(props: EmulatorProps): React.JSX.Element {
 
         let currentElapsedTicks: number;
         try {
-            currentElapsedTicks = (await songPlayer.readStatus()).totalElapsedTicks;
+            const status = await songPlayer.readStatus();
+            if (!songPlayer.isCurrent(status)) {
+                return;
+            }
+            currentElapsedTicks = status.totalElapsedTicks;
         } catch {
             // the session can go away between a poll being scheduled and run
             return;
@@ -236,17 +248,22 @@ export default function Emulator(props: EmulatorProps): React.JSX.Element {
             }
             return;
         }
+        const wasPlaying = songPlaying.current;
         songPlaying.current = true;
 
+        // changes which do not affect what plays, like editing the name, must not interrupt playback
+        const { name, author, comment, section, ...playedSoundData } = soundData;
         const checksum = window.electronVesCore.sha1(JSON.stringify({
-            soundData,
+            playedSoundData,
             trackSettings,
             playRangeStart,
             playRangeEnd,
             forceReplay,
         }));
         if (checksum === songChecksum.current) {
-            songPlayer.resume();
+            if (!wasPlaying) {
+                songPlayer.resume();
+            }
             return;
         }
 
@@ -254,6 +271,11 @@ export default function Emulator(props: EmulatorProps): React.JSX.Element {
             const startTick = songChecksum.current === '' || playRangeStart > -1
                 ? startTickFor(currentPlayerPosition)
                 : await getContinuationTick(songPlayer);
+            if (startTick === undefined) {
+                setPlaying(false);
+                setCurrentPlayerPosition(-1);
+                return;
+            }
             songChecksum.current = checksum;
             songSoundData.current = soundData;
             await songPlayer.play(soundData, songOptions(), startTick, PLAYER_FLAG_MINI_VISUALIZER);
