@@ -47,7 +47,6 @@ import { LanShareMoment, LanSharing, takeLanShareMoment } from 'vueport-core/lib
 import NetworkSharesWindow from 'vueport-core/lib/browser/components/NetworkSharesWindow';
 import { vesLanShareShell } from './ves-emulator-lan-share';
 import { CachedAnswer, CachedAnswerRead } from 'vueport-core/lib/common/emulator-cached-answer';
-import { EmulatorCompanionLocation } from 'vueport-core/lib/common/emulator-sram';
 import { VueportInputBindings, VueportSettings } from 'vueport-core/lib/common/emulator-settings';
 import { VueportHover } from 'vueport-core/lib/browser/components/kit/KitContext';
 import { VesEmulatorSettings } from './ves-emulator-settings';
@@ -564,11 +563,7 @@ export class VesEmulatorWidget extends ReactWidget implements NavigatableWidget 
     this.rumblePack = new VesEmulatorRumblePack(this.vesRumblePackService);
     this.settings = new VesEmulatorSettings(this.preferenceService);
     this.bindings = new VesEmulatorBindings(this.vesKeybindingService, this.keybindingRegistry);
-    this.companions = new VesEmulatorCompanionFiles(
-      this.storage,
-      () => this.settings.get('companionFiles'),
-      () => this.configRoot
-    );
+    this.companions = new VesEmulatorCompanionFiles(this.storage, () => this.configRoot);
     this.saveStates = new SaveStateStore(this.storage, this.companions);
     this.toDispose.push(Disposable.create(() => this.saveStates.dispose()));
     this.toDispose.push(this.saveStates.onDidChange(() => {
@@ -2102,13 +2097,7 @@ in the emulator preferences.', bufferSize),
   }
 
   protected async companionDirectory(): Promise<string> {
-    const rom = (await this.getRomUri()).toString();
-    if (this.settings.get('companionFiles') === EmulatorCompanionLocation.ROM) {
-      return this.storage.parent(rom);
-    }
-    const config = new URI(await this.envVariablesServer.getConfigDirUri());
-    return config.resolve('vueport').resolve('roms')
-      .resolve(this.storage.stem(rom)).toString();
+    return this.storage.parent((await this.getRomUri()).toString());
   }
 
   protected globalMacrosPath: string | undefined;
