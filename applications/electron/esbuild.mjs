@@ -4,6 +4,7 @@
  */
 import esbuild from 'esbuild';
 import { copy } from 'esbuild-plugin-copy';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'path';
 import resolvePackagePath from 'resolve-package-path';
@@ -39,26 +40,14 @@ function onoCjsFixPlugin() {
 }
 nodeOptions.plugins.unshift(onoCjsFixPlugin());
 
-/**
- * `vueport-core` is consumed through a `link:` dependency, so it resolves to a
- * checkout outside this repository that carries its own node_modules. Bundling
- * it naively pulls that tree's copies of react, @lumino/* and styled-components
- * in alongside this project's -- two Reacts means a null dispatcher ("Cannot
- * read properties of null (reading 'useRef')"), and two @lumino/widgets breaks
- * `instanceof Widget` and MessageLoop.
- *
- * Re-resolve bare imports made from outside this repository against this
- * project instead, so every shared package stays a single instance. Resolution
- * is delegated back to esbuild rather than rewritten as a path, so packages
- * that expose subpaths through an `exports` map keep working.
- */
 function dedupeForeignPackagesPlugin() {
     const projectRoot = path.resolve(__dirname, '..', '..');
+    const vueportCheckout = path.join(projectRoot, 'modules', 'vueport') + path.sep;
     return {
         name: 'dedupe-foreign-packages',
         setup(build) {
             build.onResolve({ filter: /^[^./]/ }, async args => {
-                if (!args.importer || args.importer.startsWith(projectRoot)) {
+                if (!args.importer || (args.importer.startsWith(projectRoot) && !args.importer.startsWith(vueportCheckout))) {
                     return;
                 }
                 const resolved = await build.resolve(args.path, {
@@ -74,12 +63,6 @@ function dedupeForeignPackagesPlugin() {
     };
 }
 
-/**
- * A `link:` dependency does not install its own dependencies, so everything
- * vueport-core requires has to be provided by this project. Check that up front
- * -- otherwise the plugin above silently falls back to the linked checkout's
- * copy and the duplicate-instance bugs reappear.
- */
 function assertVueportDepsAvailable() {
     const manifest = require('vueport-core/package.json');
     const missing = Object.keys(manifest.dependencies ?? {})
@@ -92,10 +75,29 @@ function assertVueportDepsAvailable() {
     }
 }
 
+function brotliWasmWebPlugin() {
+    const pkgWeb = path.join(path.dirname(require.resolve('brotli-wasm')), 'pkg.web');
+    return {
+        name: 'brotli-wasm-web',
+        setup(build) {
+            build.onResolve({ filter: /^brotli-wasm-web$/ }, () => ({ path: path.join(pkgWeb, 'brotli_wasm.js') }));
+            build.onResolve({ filter: /^brotli-wasm-web-bytes$/ }, () => ({
+                path: path.join(pkgWeb, 'brotli_wasm_bg.wasm'),
+                namespace: 'brotli-wasm-web-bytes'
+            }));
+            build.onLoad({ filter: /.*/, namespace: 'brotli-wasm-web-bytes' }, async args => ({
+                contents: await readFile(args.path),
+                loader: 'binary'
+            }));
+        }
+    };
+}
+
 assertVueportDepsAvailable();
 for (const options of [browserOptions, nodeOptions, electronOptions]) {
     options.plugins.unshift(dedupeForeignPackagesPlugin());
 }
+browserOptions.plugins.unshift(brotliWasmWebPlugin());
 
 const vueportRoot = path.dirname(resolvePackagePath('vueport-core', __dirname));
 const backendEmulatorDir = path.join(__dirname, 'lib', 'backend', 'emulator');
