@@ -156,6 +156,7 @@ const UNUSED_HERE: readonly (keyof VueportConfig)[] = [
   'videoAnaglyphPalette', 'videoQuality', 'videoFormat', 'videoFrameBlending',
   'touchControls', 'touchControlsOpacity', 'touchControlsSize', 'touchControlsDiagonals', 'touchControlsSlide',
   'touchControlsVibration', 'touchControlsHighlight', 'touchControlsRumble', 'touchControlsLayout',
+  'companionFiles',
 ];
 
 function builtInProperties(): PreferenceSchema['properties'] {
