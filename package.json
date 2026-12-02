@@ -138,7 +138,8 @@
   ],
   "workspaces": [
     "applications/*",
-    "extensions/*"
+    "extensions/*",
+    "modules/vueport/packages/core"
   ],
   "resolutions": {
     "@types/d3-dispatch": "3.0.6",

@@ -13,3 +13,6 @@
 [submodule "applications/electron/vb/vuengine/plugins"]
 	path = applications/electron/vb/vuengine/plugins
 	url = git@github.com:VUEngine/VUEngine-Plugins.git
+[submodule "modules/vueport"]
+	path = modules/vueport
+	url = git@github.com:VUEngine/VUEPort.git
