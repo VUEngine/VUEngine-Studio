@@ -89,6 +89,15 @@ SECTIONS
 		PROVIDE (__sramDataEnd = .);
 	} >sram = 0xFF
 
+	/* Neither copied nor cleared by crt0: state that must survive a soft reset (for example, a test
+	   runner's progress). Keep it below .sbss so the stack-headroom check against _bssEnd protects it. */
+	.noinit (NOLOAD): SUBALIGN(4)
+	{
+		PROVIDE (__noinitStart = .);
+		*(.noinit*)
+		PROVIDE (__noinitEnd = .);
+	} >wram
+
 	.sbss (NOLOAD): SUBALIGN(4)
 	{
 		PROVIDE (__bssStart = .);
