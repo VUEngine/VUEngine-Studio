@@ -1,6 +1,6 @@
 import { isWindows, nls, PreferenceScope } from '@theia/core';
 import { IndexedAccess, PreferenceDataProperty, PreferenceSchema } from '@theia/core/lib/common/preferences/preference-schema';
-import { BuildArchiveFrequency, BuildMode, DEFAULT_BUILD_MODE, PrePostBuildTaskType } from './ves-build-types';
+import { BuildArchiveFrequency, BuildMode, DEFAULT_BUILD_MODE, PrePostBuildTaskType, VirtualCTranspiler } from './ves-build-types';
 
 export namespace VesBuildPreferenceIds {
     export const CATEGORY = 'build';
@@ -24,6 +24,7 @@ export namespace VesBuildPreferenceIds {
     export const BUILD_ARCHIVE_FREQUENCY = [CATEGORY, 'buildArchive', 'frequency'].join('.');
     export const LOG_LINE_WRAP = [CATEGORY, 'logLineWrap'].join('.');
     export const USE_WSL = [CATEGORY, 'useWsl'].join('.');
+    export const VIRTUAL_C_TRANSPILER = [CATEGORY, 'virtualC', 'transpiler'].join('.');
 }
 
 const properties: IndexedAccess<PreferenceDataProperty> = {
@@ -246,6 +247,35 @@ if (isWindows) {
         overridable: true,
     };
 }
+
+// Shown as "Build › Virtual C: Transpiler"
+properties[VesBuildPreferenceIds.VIRTUAL_C_TRANSPILER] = {
+    type: 'string',
+    description: nls.localize(
+        'vuengine/build/preferences/virtualCTranspilerDescription',
+        'Program that translates Virtual C to C. Do a clean build after changing it. ' +
+        'The new transpiler needs an engine that includes it (lib/compiler/transpiler); with older engines, and when building ' +
+        'through WSL, the legacy scripts are used.'
+    ),
+    enum: [
+        VirtualCTranspiler.Legacy,
+        VirtualCTranspiler.TypeScript,
+    ],
+    enumItemLabels: [
+        nls.localize('vuengine/build/preferences/virtualCTranspilerLegacy', 'Legacy'),
+        nls.localize('vuengine/build/preferences/virtualCTranspilerTypeScript', 'New (experimental)'),
+    ],
+    enumDescriptions: [
+        nls.localize('vuengine/build/preferences/virtualCTranspilerLegacyDescription', 'The shell scripts in lib/compiler/preprocessor.'),
+        nls.localize(
+            'vuengine/build/preferences/virtualCTranspilerTypeScriptDescription',
+            'The TypeScript transpiler in lib/compiler/transpiler: stricter checks, and errors reported at the right lines.'
+        ),
+    ],
+    default: VirtualCTranspiler.Legacy,
+    scope: PreferenceScope.Folder,
+    overridable: true,
+};
 
 export const VesBuildPreferenceSchema: PreferenceSchema = {
     'properties': properties,

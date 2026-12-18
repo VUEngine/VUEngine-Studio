@@ -49,6 +49,8 @@ import {
   GccMatchedProblem,
   PrePostBuildTask,
   PrePostBuildTaskType,
+  STUDIO_EXECUTABLE_ENV_VAR,
+  VirtualCTranspiler,
   WSL_ENGINE_BASE_PATH,
   WSL_ENGINE_CORE_PATH,
   WSL_ENGINE_PLATFORMS_PATH,
@@ -672,6 +674,7 @@ export class VesBuildService {
     const makeUri = await this.vesBuildPathsService.getMakeUri(buildWithWsl);
     const quickJsUri = await this.vesBuildPathsService.getQuickJsUri(buildWithWsl);
     const makefileUri = await this.getMakefileUri(workspaceRootUri, engineCoreUri);
+    const transpilerNodeUri = await this.getTranspilerNodeUri(buildWithWsl);
 
     // TODO: remove check when https://github.com/VUEngine/VUEngine-Studio/issues/15 is resolved
     await this.checkPathsForSpaces(workspaceRootUri, engineUri, userPluginsUri);
@@ -716,7 +719,9 @@ export class VesBuildService {
         `MAKE_JOBS=${this.getThreads()}`,
         'PREPROCESSING_WAIT_FOR_LOCK_DELAY_FACTOR=0.0',
         `DUMP_ELF=${dumpElf ? 1 : 0}`,
-        `PRINT_PEDANTIC_WARNINGS=${pedanticWarnings ? 1 : 0}`, '&&',
+        `PRINT_PEDANTIC_WARNINGS=${pedanticWarnings ? 1 : 0}`,
+        ...(transpilerNodeUri ? [`VUENGINE_NODE="${this.convertToEnvPath(buildWithWsl, transpilerNodeUri)}"`] : []),
+        '&&',
       ];
       const makeArgs = [
         'make', 'all',
@@ -804,9 +809,29 @@ export class VesBuildService {
           PLUGINS_FOLDER: this.convertToEnvPath(buildWithWsl, enginePluginsUri),
           USER_PLUGINS_FOLDER: this.convertToEnvPath(buildWithWsl, userPluginsUri),
           PRINT_PEDANTIC_WARNINGS: pedanticWarnings ? 1 : 0,
+          ...(transpilerNodeUri ? { VUENGINE_NODE: transpilerNodeUri.path.fsPath() } : {}),
         },
       },
     };
+  }
+
+  /**
+   * The executable the engine's makefiles run the TypeScript Virtual C transpiler with (as VUENGINE_NODE), or
+   * undefined to let them use the legacy shell scripts. Studio's own executable runs it: it is Electron, which
+   * acts as Node when ELECTRON_RUN_AS_NODE is set (the makefiles set it). Engines without the transpiler ignore
+   * VUENGINE_NODE. A Windows executable can't be run from inside WSL, so WSL builds always use the scripts.
+   */
+  protected async getTranspilerNodeUri(buildWithWsl: boolean): Promise<URI | undefined> {
+    if (buildWithWsl || this.preferenceService.get(VesBuildPreferenceIds.VIRTUAL_C_TRANSPILER) !== VirtualCTranspiler.TypeScript) {
+      return undefined;
+    }
+
+    const executable = (await this.envVariablesServer.getValue(STUDIO_EXECUTABLE_ENV_VAR))?.value;
+    if (!executable) {
+      return undefined;
+    }
+
+    return new URI(isWindows ? `/${executable.replace(/\\/g, '/')}` : executable).withScheme('file');
   }
 
   protected async checkPathsForSpaces(workspaceRootUri: URI, engineUri: URI, userPluginsUri: URI): Promise<void> {

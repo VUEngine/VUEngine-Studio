@@ -8,3 +8,5 @@
 /plugins
 **/tsconfig.tsbuildinfo
 *.log
+**/dist-next
+**/dist-stable-backup
