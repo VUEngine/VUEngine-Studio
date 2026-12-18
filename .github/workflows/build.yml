@@ -40,6 +40,17 @@ jobs:
         with:
           python-version: '3.11'
 
+      # npm runs package scripts through cmd.exe on Windows, which has no
+      # unzip/rm. Point npm at Git Bash so the prePackage scripts work.
+      - name: Use Git Bash for npm scripts (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          npm config set script-shell 'C:\Program Files\Git\bin\bash.exe'
+          # Make sure unzip is available; install it if not
+          command -v unzip || choco install unzip -y --no-progress
+          command -v unzip || echo "unzip not on PATH in this shell (may still be found by Git Bash)"
+
       - name: Build and package
         shell: bash
         run: |
