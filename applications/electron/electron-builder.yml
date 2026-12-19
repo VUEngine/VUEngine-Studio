@@ -123,6 +123,9 @@ win:
       to: app/binaries/vuengine-studio-tools/linux/gcc
     - from: binaries/vuengine-studio-tools/linux/make
       to: app/binaries/vuengine-studio-tools/linux/make
+    # Runs the Virtual C transpiler in WSL builds
+    - from: binaries/vuengine-studio-tools/linux/quickjs
+      to: app/binaries/vuengine-studio-tools/linux/quickjs
 
 mac:
   artifactName: VUEngine-Studio-${versionDashes}-${arch}.${ext}

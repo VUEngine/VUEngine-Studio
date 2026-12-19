@@ -254,8 +254,7 @@ properties[VesBuildPreferenceIds.VIRTUAL_C_TRANSPILER] = {
     description: nls.localize(
         'vuengine/build/preferences/virtualCTranspilerDescription',
         'Program that translates Virtual C to C. Do a clean build after changing it. ' +
-        'The new transpiler needs an engine that includes it (lib/compiler/transpiler); with older engines, and when building ' +
-        'through WSL, the legacy scripts are used.'
+        'The new transpiler needs an engine that includes it (lib/compiler/transpiler); with older engines, the legacy scripts are used.'
     ),
     enum: [
         VirtualCTranspiler.Legacy,

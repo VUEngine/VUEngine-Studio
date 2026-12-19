@@ -36,7 +36,7 @@ const EXECUTABLE_PATHS = [
     'binaries/vuengine-studio-tools/${os}/hscli/hscli',
     'binaries/vuengine-studio-tools/${os}/make/make',
     'binaries/vuengine-studio-tools/${os}/prog-vb/prog-vb',
-    'binaries/vuengine-studio-tools/${os}/quickjs/quickjs',
+    'binaries/vuengine-studio-tools/${os}/quickjs/qjs',
     'vb/vuengine/core/lib/compiler/preprocessor',
 ];
 

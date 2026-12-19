@@ -49,7 +49,6 @@ import {
   GccMatchedProblem,
   PrePostBuildTask,
   PrePostBuildTaskType,
-  STUDIO_EXECUTABLE_ENV_VAR,
   VirtualCTranspiler,
   WSL_ENGINE_BASE_PATH,
   WSL_ENGINE_CORE_PATH,
@@ -674,7 +673,7 @@ export class VesBuildService {
     const makeUri = await this.vesBuildPathsService.getMakeUri(buildWithWsl);
     const quickJsUri = await this.vesBuildPathsService.getQuickJsUri(buildWithWsl);
     const makefileUri = await this.getMakefileUri(workspaceRootUri, engineCoreUri);
-    const transpilerNodeUri = await this.getTranspilerNodeUri(buildWithWsl);
+    const transpilerQuickJsUri = await this.getTranspilerQuickJsUri(quickJsUri, buildWithWsl);
 
     // TODO: remove check when https://github.com/VUEngine/VUEngine-Studio/issues/15 is resolved
     await this.checkPathsForSpaces(workspaceRootUri, engineUri, userPluginsUri);
@@ -720,7 +719,7 @@ export class VesBuildService {
         'PREPROCESSING_WAIT_FOR_LOCK_DELAY_FACTOR=0.0',
         `DUMP_ELF=${dumpElf ? 1 : 0}`,
         `PRINT_PEDANTIC_WARNINGS=${pedanticWarnings ? 1 : 0}`,
-        ...(transpilerNodeUri ? [`VUENGINE_NODE="${this.convertToEnvPath(buildWithWsl, transpilerNodeUri)}"`] : []),
+        ...(transpilerQuickJsUri ? [`VUENGINE_QUICKJS="${this.convertToEnvPath(buildWithWsl, transpilerQuickJsUri)}"`] : []),
         '&&',
       ];
       const makeArgs = [
@@ -809,29 +808,24 @@ export class VesBuildService {
           PLUGINS_FOLDER: this.convertToEnvPath(buildWithWsl, enginePluginsUri),
           USER_PLUGINS_FOLDER: this.convertToEnvPath(buildWithWsl, userPluginsUri),
           PRINT_PEDANTIC_WARNINGS: pedanticWarnings ? 1 : 0,
-          ...(transpilerNodeUri ? { VUENGINE_NODE: transpilerNodeUri.path.fsPath() } : {}),
+          ...(transpilerQuickJsUri ? { VUENGINE_QUICKJS: transpilerQuickJsUri.path.fsPath() } : {}),
         },
       },
     };
   }
 
   /**
-   * The executable the engine's makefiles run the TypeScript Virtual C transpiler with (as VUENGINE_NODE), or
-   * undefined to let them use the legacy shell scripts. Studio's own executable runs it: it is Electron, which
-   * acts as Node when ELECTRON_RUN_AS_NODE is set (the makefiles set it). Engines without the transpiler ignore
-   * VUENGINE_NODE. A Windows executable can't be run from inside WSL, so WSL builds always use the scripts.
+   * The QuickJS executable the engine's makefiles run the new Virtual C transpiler with (as VUENGINE_QUICKJS), or
+   * undefined to let them use the legacy shell scripts. It is the qjs that Studio ships for each platform; WSL builds
+   * get the Linux one (the Windows installer includes it). Engines without the transpiler ignore VUENGINE_QUICKJS.
    */
-  protected async getTranspilerNodeUri(buildWithWsl: boolean): Promise<URI | undefined> {
-    if (buildWithWsl || this.preferenceService.get(VesBuildPreferenceIds.VIRTUAL_C_TRANSPILER) !== VirtualCTranspiler.TypeScript) {
+  protected async getTranspilerQuickJsUri(quickJsUri: URI, buildWithWsl: boolean): Promise<URI | undefined> {
+    if (this.preferenceService.get(VesBuildPreferenceIds.VIRTUAL_C_TRANSPILER) !== VirtualCTranspiler.TypeScript) {
       return undefined;
     }
 
-    const executable = (await this.envVariablesServer.getValue(STUDIO_EXECUTABLE_ENV_VAR))?.value;
-    if (!executable) {
-      return undefined;
-    }
-
-    return new URI(isWindows ? `/${executable.replace(/\\/g, '/')}` : executable).withScheme('file');
+    const qjsUri = quickJsUri.resolve(isWindows && !buildWithWsl ? 'qjs.exe' : 'qjs');
+    return await this.fileService.exists(qjsUri) ? qjsUri : undefined;
   }
 
   protected async checkPathsForSpaces(workspaceRootUri: URI, engineUri: URI, userPluginsUri: URI): Promise<void> {

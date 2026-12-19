@@ -31,16 +31,12 @@ export enum BuildArchiveFrequency {
 
 export const DEFAULT_BUILD_MODE = BuildMode.Beta;
 
-// Which program translates Virtual C to C: the TypeScript transpiler in the engine's
-// lib/compiler/transpiler (run by Studio's own executable), or the legacy shell scripts.
+// Which program translates Virtual C to C: the new transpiler in the engine's lib/compiler/transpiler (run by
+// the QuickJS that Studio ships), or the legacy shell scripts.
 export enum VirtualCTranspiler {
   TypeScript = 'typescript',
   Legacy = 'legacy',
 }
-
-// Set by the Electron main process (scripts/ves-electron-main.js) to its own executable, which runs
-// the transpiler as Node when ELECTRON_RUN_AS_NODE is set.
-export const STUDIO_EXECUTABLE_ENV_VAR = 'VUENGINE_STUDIO_EXECUTABLE';
 
 export interface BuildStatus {
   active: boolean;
