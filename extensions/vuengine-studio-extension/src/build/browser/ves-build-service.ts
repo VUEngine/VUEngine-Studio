@@ -702,7 +702,7 @@ export class VesBuildService {
         : this.convertToEnvPath(buildWithWsl, engineCoreUri);
       const enginePlatformsPath = buildWithWsl
         ? WSL_ENGINE_PLATFORMS_PATH
-        : this.convertToEnvPath(buildWithWsl, enginePluginsUri);
+        : this.convertToEnvPath(buildWithWsl, enginePlatformsUri);
       const enginePluginsPath = buildWithWsl
         ? WSL_ENGINE_PLUGINS_PATH
         : this.convertToEnvPath(buildWithWsl, enginePluginsUri);
