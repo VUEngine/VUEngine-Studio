@@ -568,20 +568,20 @@ export class VesBuildService {
   };
 
   // get number of all libraries for which there are no lib*.a files in build folder
+  // Asynchronous file checks: a synchronous search through Electron's main process blocks the whole UI
+  // while it waits
   protected async getNumberOfLibrariesToBuild(allPluginNames: string[]): Promise<number> {
     const allLibs = ['core', 'VirtualBoy', ...allPluginNames.map(pluginName => pluginName.split('/').pop())];
     const buildPathUri = await this.getBuildPathUri();
     const buildModeLc = (this.preferenceService.get(VesBuildPreferenceIds.BUILD_MODE) as BuildMode).toLowerCase();
-    const existingLibFiles = window.electronVesCore.findFiles(buildPathUri.path.fsPath(), [
-      `working/libraries/${buildModeLc}/lib*-${buildModeLc}.a`,
-      'lib*.a'
-    ]);
+    const missing = await Promise.all(allLibs.map(async libName =>
+      !await this.fileService.exists(buildPathUri.resolve(`lib${libName}.a`)) &&
+      !await this.fileService.exists(buildPathUri.resolve('working').resolve('libraries').resolve(buildModeLc).resolve(`lib${libName}-${buildModeLc}.a`))
+    ));
 
-    return allLibs.filter(libName =>
-      !existingLibFiles.includes(`lib${libName}.a`) &&
-      !existingLibFiles.includes(`working/libraries/${buildModeLc}/lib${libName}-${buildModeLc}.a`)
-    ).length;
+    return missing.filter(Boolean).length;
   }
+
 
   protected async build(): Promise<void> {
     // -1 until make runs: process ids start at 0, and the exit of a WSL sync process must not be taken for make's
@@ -591,15 +591,13 @@ export class VesBuildService {
 
     const buildAll = this.preferenceService.get(VesBuildPreferenceIds.BUILD_ALL) as boolean;
     const allPluginNames = this.vesPluginsService.getActualUsedPluginNames();
-    const libsToBuild = buildAll
-      ? allPluginNames.length + 2 // plugins + core + platform
-      : await this.getNumberOfLibrariesToBuild(allPluginNames);
 
     // Active from the start: the pre-build tasks and the WSL sync can take a while, and a second build
-    // started meanwhile would sync the project into WSL under the first one's feet
+    // started meanwhile would sync the project into WSL under the first one's feet. The log starts right
+    // away too, so that the click visibly does something; the number of steps is refined below.
     this.buildStatus = {
       active: true,
-      stepsTotal: 2 * (libsToBuild + 1), // + game, preprocess & build each
+      stepsTotal: 2 * (allPluginNames.length + 3), // plugins + core + platform + game, preprocess & build each
       stepsDone: 0,
       processManagerId,
       processId,
@@ -611,7 +609,19 @@ export class VesBuildService {
       endDate: undefined,
     };
 
+    // The build widget redraws on a timer that this event starts: fired only after the pre-build tasks and the
+    // WSL sync, the log stayed frozen during them, which looked like a long silent wait after clicking Build
+    this.onDidStartBuildEmitter.fire();
+
     this.printCpuInformation();
+
+    const libsToBuild = buildAll
+      ? allPluginNames.length + 2 // plugins + core + platform
+      : await this.getNumberOfLibrariesToBuild(allPluginNames);
+    this.buildStatus = {
+      ...this.buildStatus,
+      stepsTotal: 2 * (libsToBuild + 1), // + game, preprocess & build each
+    };
 
     this.lastBuildMode = buildMode;
     this.lastBuildTotalMemoryPoolsSize = this.getTotalMemoryPoolsSize();
@@ -622,10 +632,9 @@ export class VesBuildService {
 
       // Aborted while preparing: don't start make
       if (!this.buildStatus.active) {
+        await this.afterBuild(BuildResult.aborted);
         return;
       }
-
-      this.onDidStartBuildEmitter.fire();
 
       this.buildStatus = {
         ...this.buildStatus,
