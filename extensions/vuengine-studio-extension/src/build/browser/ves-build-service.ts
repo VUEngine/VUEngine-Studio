@@ -1295,8 +1295,14 @@ Beware! This is usually not necessary and will result in the next build taking l
     }
   }
 
-  protected async rsyncToWsl(from: string, to: string, label: string): Promise<void> {
+  protected async rsyncToWsl(from: string, to: string, label: string, protect: string[] = []): Promise<void> {
     const started = Date.now();
+    this.pushBuildLogLine({
+      type: BuildLogLineType.Normal,
+      text: `${label}...`,
+      timestamp: Date.now(),
+    });
+
     await this.runInWsl(['mkdir', '-p', to]);
 
     const { code, output } = await this.runInWsl([
@@ -1308,6 +1314,9 @@ Beware! This is usually not necessary and will result in the next build taking l
       '--modify-window=1',
       '--delete',
       '--force',
+      '--stats',
+      // Folders of the destination that this sync must neither touch nor delete
+      ...protect.map(folder => `--exclude=/${folder}/`),
       // Exclude version control
       '--exclude=.git*',
       // Exclude images/media
@@ -1327,10 +1336,18 @@ Beware! This is usually not necessary and will result in the next build taking l
     ]);
 
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
+    const files = /Number of regular files transferred:\s*([\d,.]+)/.exec(output)?.[1];
+    const deleted = /Number of deleted files:\s*([\d,.]+)/.exec(output)?.[1];
+    const size = /Total transferred file size:\s*([\d,.]+\S*) bytes/.exec(output)?.[1];
+    const stats = [
+      files !== undefined ? `${files} files copied` : undefined,
+      size !== undefined ? `${size} bytes` : undefined,
+      deleted !== undefined ? `${deleted} deleted` : undefined,
+    ].filter(Boolean).join(', ');
     this.pushBuildLogLine({
       type: code === 0 ? BuildLogLineType.Normal : BuildLogLineType.Error,
       text: code === 0
-        ? `${label} (${seconds} s)`
+        ? `${label}: done in ${seconds} s${stats ? ` (${stats})` : ''}`
         : `${label}: rsync failed (exit code ${code})${output.trim() ? `: ${output.trim()}` : ''}`,
       timestamp: Date.now(),
     });
@@ -1364,16 +1381,31 @@ Beware! This is usually not necessary and will result in the next build taking l
 
     const engineUri = await this.vesBuildPathsService.getEngineUri();
     const enginePath = this.convertToEnvPath(true, engineUri);
-    await this.rsyncToWsl(enginePath + '/', WSL_ENGINE_BASE_PATH, nls.localize('vuengine/build/syncedEngineToWsl', 'Engine synced to WSL'));
+    const userPluginsUri = await this.vesPluginsPathsService.getUserPluginsUri();
+    const separateUserPlugins = await this.fileService.exists(userPluginsUri) && !engineUri.isEqualOrParent(userPluginsUri);
+
+    // Projects and separate user plugins are synced to folders inside the WSL engine folder (see
+    // ves-build-types.ts): the engine sync must not delete them, or every build would copy them in full again
+    // (and lose the project's build folder in WSL)
+    const wslFoldersOutsideEngine = [
+      WSL_PROJECTS_PATH.replace(WSL_ENGINE_BASE_PATH, '').replace(/\/+$/, ''),
+      ...(separateUserPlugins ? [WSL_USER_PLUGINS_PATH.replace(WSL_ENGINE_BASE_PATH, '').replace(/\/+$/, '')] : []),
+    ];
+    await this.rsyncToWsl(
+      enginePath + '/', WSL_ENGINE_BASE_PATH, nls.localize('vuengine/build/syncingEngineToWsl', 'Syncing engine to WSL'), wslFoldersOutsideEngine
+    );
 
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
-    await this.rsyncToWsl(projectPath + '/', `${WSL_PROJECTS_PATH}${realtiveProjectPath}/`, nls.localize('vuengine/build/syncedProjectToWsl', 'Project synced to WSL'));
+    await this.rsyncToWsl(
+      projectPath + '/', `${WSL_PROJECTS_PATH}${realtiveProjectPath}/`, nls.localize('vuengine/build/syncingProjectToWsl', 'Syncing project to WSL')
+    );
 
-    const userPluginsUri = await this.vesPluginsPathsService.getUserPluginsUri();
-    if (await this.fileService.exists(userPluginsUri) && !engineUri.isEqualOrParent(userPluginsUri)) {
+    if (separateUserPlugins) {
       const userPluginsPath = this.convertToEnvPath(true, userPluginsUri);
-      await this.rsyncToWsl(userPluginsPath + '/', WSL_USER_PLUGINS_PATH, nls.localize('vuengine/build/syncedUserPluginsToWsl', 'User plugins synced to WSL'));
+      await this.rsyncToWsl(
+        userPluginsPath + '/', WSL_USER_PLUGINS_PATH, nls.localize('vuengine/build/syncingUserPluginsToWsl', 'Syncing user plugins to WSL')
+      );
     }
   }
 
@@ -1408,7 +1440,7 @@ Beware! This is usually not necessary and will result in the next build taking l
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
     const projectBuildPath = this.convertToEnvPath(true, workspaceRootUri.resolve('build'));
-    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncedBuildFromWsl', 'Synced back from WSL'));
+    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncingBuildFromWsl', 'Syncing build back from WSL'));
   }
 
   protected async runPostBuildTasks(): Promise<void> {
