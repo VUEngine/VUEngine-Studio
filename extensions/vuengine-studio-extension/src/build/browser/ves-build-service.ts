@@ -582,7 +582,6 @@ export class VesBuildService {
     return missing.filter(Boolean).length;
   }
 
-
   protected async build(): Promise<void> {
     // -1 until make runs: process ids start at 0, and the exit of a WSL sync process must not be taken for make's
     let processManagerId = -1;
@@ -1449,7 +1448,9 @@ Beware! This is usually not necessary and will result in the next build taking l
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
     const projectBuildPath = this.convertToEnvPath(true, workspaceRootUri.resolve('build'));
-    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncingBuildFromWsl', 'Syncing build back from WSL'));
+    await this.rsyncToWsl(
+      `${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncingBuildFromWsl', 'Syncing build back from WSL')
+    );
   }
 
   protected async runPostBuildTasks(): Promise<void> {
