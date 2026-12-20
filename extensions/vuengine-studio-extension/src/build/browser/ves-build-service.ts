@@ -1408,7 +1408,7 @@ Beware! This is usually not necessary and will result in the next build taking l
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
     const projectBuildPath = this.convertToEnvPath(true, workspaceRootUri.resolve('build'));
-    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncedBuildFromWsl', 'Build synced back from WSL'));
+    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncedBuildFromWsl', 'Synced back from WSL'));
   }
 
   protected async runPostBuildTasks(): Promise<void> {
