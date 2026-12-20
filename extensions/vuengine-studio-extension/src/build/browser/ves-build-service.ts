@@ -215,9 +215,21 @@ export class VesBuildService {
     this.buildStatus = newBuildStatus;
   }
 
-  async afterBuild(step?: string): Promise<void> {
-    await this.postBuildSyncWsl();
+  // Ends a build. The build stays active until the results are synced back from WSL: a build started
+  // in the meantime would sync the project into WSL (deleting what isn't on the Windows side yet).
+  protected async finishBuild(step: BuildResult): Promise<void> {
+    try {
+      await this.postBuildSyncWsl();
+    } catch (e) {
+      // Already reported in the build log by rsyncToWsl
+      step = BuildResult.failed;
+    }
 
+    await this.resetBuildStatus(step);
+    await this.afterBuild(step);
+  }
+
+  async afterBuild(step?: string): Promise<void> {
     if (step !== BuildResult.done) {
       this.onDidFailBuildEmitter.fire();
     } else {
@@ -392,18 +404,13 @@ export class VesBuildService {
 
     this.vesProcessWatcher.onDidReceiveError(async ({ pId }) => {
       if (this.buildStatus.processManagerId === pId) {
-        await this.resetBuildStatus(BuildResult.failed);
-        await this.afterBuild(BuildResult.failed);
+        await this.finishBuild(BuildResult.failed);
       }
     });
 
     this.vesProcessWatcher.onDidExitProcess(async ({ pId, event }) => {
       if (this.buildStatus.processManagerId === pId) {
-        const step = event.code === 0
-          ? BuildResult.done
-          : BuildResult.failed;
-        await this.resetBuildStatus(step);
-        await this.afterBuild(step);
+        await this.finishBuild(event.code === 0 ? BuildResult.done : BuildResult.failed);
       }
     });
 
@@ -577,8 +584,9 @@ export class VesBuildService {
   }
 
   protected async build(): Promise<void> {
-    let processManagerId = 0;
-    let processId = 0;
+    // -1 until make runs: process ids start at 0, and the exit of a WSL sync process must not be taken for make's
+    let processManagerId = -1;
+    let processId = -1;
     const buildMode = this.preferenceService.get(VesBuildPreferenceIds.BUILD_MODE) as BuildMode;
 
     const buildAll = this.preferenceService.get(VesBuildPreferenceIds.BUILD_ALL) as boolean;
@@ -587,8 +595,10 @@ export class VesBuildService {
       ? allPluginNames.length + 2 // plugins + core + platform
       : await this.getNumberOfLibrariesToBuild(allPluginNames);
 
+    // Active from the start: the pre-build tasks and the WSL sync can take a while, and a second build
+    // started meanwhile would sync the project into WSL under the first one's feet
     this.buildStatus = {
-      active: false,
+      active: true,
       stepsTotal: 2 * (libsToBuild + 1), // + game, preprocess & build each
       stepsDone: 0,
       processManagerId,
@@ -606,10 +616,14 @@ export class VesBuildService {
     this.lastBuildMode = buildMode;
     this.lastBuildTotalMemoryPoolsSize = this.getTotalMemoryPoolsSize();
 
-    await this.runPreBuildTasks();
-
     try {
+      await this.runPreBuildTasks();
       await this.preBuildSyncWsl();
+
+      // Aborted while preparing: don't start make
+      if (!this.buildStatus.active) {
+        return;
+      }
 
       this.onDidStartBuildEmitter.fire();
 
@@ -639,10 +653,7 @@ export class VesBuildService {
         type: BuildLogLineType.Error,
       });
 
-      await this.resetBuildStatus(BuildResult.failed);
-      await this.afterBuild(BuildResult.failed);
-
-      this.onDidFailBuildEmitter.fire();
+      await this.finishBuild(BuildResult.failed);
     }
 
     this.buildStatus = {
@@ -1252,67 +1263,81 @@ Beware! This is usually not necessary and will result in the next build taking l
     });
   }
 
-  protected async rsyncToWsl(from: string, to: string): Promise<void> {
-    const mkdirProcess = await this.vesProcessService.launchProcess(VesProcessType.Raw, {
-      command: 'wsl.exe',
-      args: ['mkdir', '-p', to]
+  // Runs a command in WSL and resolves when it exits, with its output. Listeners are attached before
+  // the launch (a quick process could otherwise exit before anyone listens) and removed afterwards.
+  protected async runInWsl(args: string[]): Promise<{ code: number | undefined, output: string }> {
+    let processManagerId: number | undefined;
+    let output = '';
+    const exits = new Map<number, number | undefined>();
+    let onExit: ((code: number | undefined) => void) | undefined;
+
+    const exitListener = this.vesProcessWatcher.onDidExitProcess(({ pId, event }) => {
+      if (processManagerId === undefined) {
+        exits.set(pId, event.code);
+      } else if (pId === processManagerId) {
+        onExit?.(event.code);
+      }
+    });
+    const outputListener = this.vesProcessWatcher.onDidReceiveOutputStreamData(({ pId, data }) => {
+      if (pId === processManagerId) {
+        output += data;
+      }
     });
 
-    await new Promise<void>((resolve, reject) => {
-      this.vesProcessWatcher.onDidExitProcess(({ pId }) => {
-        if (mkdirProcess.processManagerId === pId) {
-          resolve();
-        }
-      });
+    try {
+      const exited = new Promise<number | undefined>(resolve => onExit = resolve);
+      ({ processManagerId } = await this.vesProcessService.launchProcess(VesProcessType.Raw, { command: 'wsl.exe', args }));
+      const code = exits.has(processManagerId) ? exits.get(processManagerId) : await exited;
+      return { code, output };
+    } finally {
+      exitListener.dispose();
+      outputListener.dispose();
+    }
+  }
+
+  protected async rsyncToWsl(from: string, to: string, label: string): Promise<void> {
+    const started = Date.now();
+    await this.runInWsl(['mkdir', '-p', to]);
+
+    const { code, output } = await this.runInWsl([
+      'rsync',
+      // r: recursive, t: preserve times. Changes are detected by size and modification time (not by
+      // checksumming every file on both sides, which reads all of them through the slow /mnt/c bridge on
+      // every build). NTFS and Linux store times differently: allow a second of difference.
+      '-rt',
+      '--modify-window=1',
+      '--delete',
+      '--force',
+      // Exclude version control
+      '--exclude=.git*',
+      // Exclude images/media
+      '--exclude=*.jpg',
+      '--exclude=*.jpeg',
+      '--exclude=*.png',
+      '--exclude=*.gif',
+      '--exclude=*.svg',
+      '--exclude=*.mp3',
+      '--exclude=*.wav',
+      '--exclude=*.mp4',
+      // Exclude web/compiled assets
+      '--exclude=*.html',
+      '--exclude=*.css',
+      from,
+      to,
+    ]);
+
+    const seconds = ((Date.now() - started) / 1000).toFixed(1);
+    this.pushBuildLogLine({
+      type: code === 0 ? BuildLogLineType.Normal : BuildLogLineType.Error,
+      text: code === 0
+        ? `${label} (${seconds} s)`
+        : `${label}: rsync failed (exit code ${code})${output.trim() ? `: ${output.trim()}` : ''}`,
+      timestamp: Date.now(),
     });
 
-    const syncProcess = await this.vesProcessService.launchProcess(VesProcessType.Raw, {
-      command: 'wsl.exe',
-      args: [
-        'rsync',
-        '-rczt', // r: recursive, c: checksum, z: compress, t: preserve times
-        '--delete',
-        '--force',
-        // Exclude version control
-        '--exclude=.git*',
-        // Exclude images/media
-        '--exclude=*.jpg',
-        '--exclude=*.jpeg',
-        '--exclude=*.png',
-        '--exclude=*.gif',
-        '--exclude=*.svg',
-        '--exclude=*.mp3',
-        '--exclude=*.wav',
-        '--exclude=*.mp4',
-        // Exclude web/compiled assets
-        '--exclude=*.html',
-        '--exclude=*.css',
-
-        // '-rcztm', // r: recursive, c: checksum, z: compress, t: preserve timestamps, m: prune empty directories
-        // '--include=*/', // include all directories
-        // '--include=build/**', // include entire build folder
-        // '--include=*.c', // include all c files
-        // '--include=*.h', // include all h files
-        // '--include=lib/compiler/**', // include makefiles and preprocessor
-        // '--exclude=*', // exclude all other files
-
-        from,
-        to,
-      ]
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      this.vesProcessWatcher.onDidReceiveOutputStreamData(({ pId, data }) => {
-        if (syncProcess.processManagerId === pId) {
-          resolve();
-        }
-      });
-      this.vesProcessWatcher.onDidExitProcess(({ pId }) => {
-        if (syncProcess.processManagerId === pId) {
-          resolve();
-        }
-      });
-    });
+    if (code !== 0) {
+      throw new Error(`${label}: rsync failed`);
+    }
   };
 
   protected async preBuildSyncWsl(): Promise<void> {
@@ -1339,16 +1364,16 @@ Beware! This is usually not necessary and will result in the next build taking l
 
     const engineUri = await this.vesBuildPathsService.getEngineUri();
     const enginePath = this.convertToEnvPath(true, engineUri);
-    await this.rsyncToWsl(enginePath + '/', WSL_ENGINE_BASE_PATH);
+    await this.rsyncToWsl(enginePath + '/', WSL_ENGINE_BASE_PATH, nls.localize('vuengine/build/syncedEngineToWsl', 'Engine synced to WSL'));
 
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
-    await this.rsyncToWsl(projectPath + '/', `${WSL_PROJECTS_PATH}${realtiveProjectPath}/`);
+    await this.rsyncToWsl(projectPath + '/', `${WSL_PROJECTS_PATH}${realtiveProjectPath}/`, nls.localize('vuengine/build/syncedProjectToWsl', 'Project synced to WSL'));
 
     const userPluginsUri = await this.vesPluginsPathsService.getUserPluginsUri();
     if (await this.fileService.exists(userPluginsUri) && !engineUri.isEqualOrParent(userPluginsUri)) {
       const userPluginsPath = this.convertToEnvPath(true, userPluginsUri);
-      await this.rsyncToWsl(userPluginsPath + '/', WSL_USER_PLUGINS_PATH);
+      await this.rsyncToWsl(userPluginsPath + '/', WSL_USER_PLUGINS_PATH, nls.localize('vuengine/build/syncedUserPluginsToWsl', 'User plugins synced to WSL'));
     }
   }
 
@@ -1383,7 +1408,7 @@ Beware! This is usually not necessary and will result in the next build taking l
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
     const projectBuildPath = this.convertToEnvPath(true, workspaceRootUri.resolve('build'));
-    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`);
+    await this.rsyncToWsl(`${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncedBuildFromWsl', 'Build synced back from WSL'));
   }
 
   protected async runPostBuildTasks(): Promise<void> {
