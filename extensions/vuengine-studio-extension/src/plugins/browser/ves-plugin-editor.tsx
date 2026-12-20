@@ -6,6 +6,7 @@ import * as React from '@theia/core/shared/react';
 import { FileService } from '@theia/filesystem/lib/browser/file-service';
 import { WorkspaceService } from '@theia/workspace/lib/browser';
 import { VesBuildPathsService } from '../../build/browser/ves-build-paths-service';
+import { VesBuildService } from '../../build/browser/ves-build-service';
 import { VesCommonService } from '../../core/browser/ves-common-service';
 import { VesProjectService } from '../../project/browser/ves-project-service';
 import VesPluginEditorComponent from './components/VesPluginEditorComponent';
@@ -37,6 +38,8 @@ export class VesPluginEditor extends ReactWidget {
     readonly vesPluginsPathsService: VesPluginsPathsService;
     @inject(VesProjectService)
     protected readonly vesProjectService: VesProjectService;
+    @inject(VesBuildService)
+    protected readonly vesBuildService: VesBuildService;
 
     static ID = 'ves-plugin-editor';
     protected readonly deferredScrollContainer = new Deferred<HTMLElement>();
@@ -108,6 +111,7 @@ export class VesPluginEditor extends ReactWidget {
             vesCommonService={this.vesCommonService}
             vesProjectService={this.vesProjectService}
             vesBuildPathsService={this.vesBuildPathsService}
+            vesBuildService={this.vesBuildService}
             vesPluginsPathsService={this.vesPluginsPathsService}
         />;
     }

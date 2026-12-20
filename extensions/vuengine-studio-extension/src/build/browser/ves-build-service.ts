@@ -564,6 +564,11 @@ export class VesBuildService {
       if (await this.fileService.exists(hashFileUri)) {
         await this.fileService.delete(hashFileUri);
       }
+
+      const relativeHashFile = workspaceRootUri.relative(hashFileUri);
+      if (relativeHashFile) {
+        await this.deleteInWslBuild([adjustPath(relativeHashFile.fsPath())]);
+      }
     }));
   };
 
@@ -1303,7 +1308,39 @@ Beware! This is usually not necessary and will result in the next build taking l
     }
   }
 
-  protected async rsyncToWsl(from: string, to: string, label: string, protect: string[] = []): Promise<void> {
+  protected isWslBuild(): boolean {
+    const useWsl = this.preferenceService.get(VesBuildPreferenceIds.USE_WSL) as boolean;
+    return isWindows && useWsl && this.vesCommonService.isWslInstalled;
+  }
+
+  // The project's folder inside WSL, where its build folder lives for WSL builds
+  protected async getWslProjectPath(): Promise<string | undefined> {
+    await this.workspaceService.ready;
+    const workspaceRootUri = this.workspaceService.tryGetRoots()[0]?.resource;
+    if (!workspaceRootUri) {
+      return undefined;
+    }
+
+    const projectPath = this.convertToEnvPath(true, workspaceRootUri);
+    return `${WSL_PROJECTS_PATH}${projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop()}`;
+  }
+
+  /**
+   * For WSL builds, deletes files or folders of the build folder inside WSL, which is where it lives (only
+   * the outputs Studio uses are copied back to Windows). Paths are relative to the project, e.g.
+   * "build/libI18n.a"; shell wildcards work. Does nothing for other builds.
+   */
+  async deleteInWslBuild(relativePaths: string[]): Promise<void> {
+    const wslProjectPath = this.isWslBuild() && relativePaths.length > 0 ? await this.getWslProjectPath() : undefined;
+    if (!wslProjectPath) {
+      return;
+    }
+
+    await this.runInWsl(['rm', '-rf', ...relativePaths.map(p => `${wslProjectPath}/${p.replace(/^\/+/, '')}`)]);
+  }
+
+  // filters: rsync --include/--exclude rules, applied before everything else (the first matching rule wins)
+  protected async rsyncToWsl(from: string, to: string, label: string, protect: string[] = [], filters: string[] = []): Promise<void> {
     const started = Date.now();
     this.pushBuildLogLine({
       type: BuildLogLineType.Normal,
@@ -1323,6 +1360,7 @@ Beware! This is usually not necessary and will result in the next build taking l
       '--delete',
       '--force',
       '--stats',
+      ...filters,
       // Folders of the destination that this sync must neither touch nor delete
       ...protect.map(folder => `--exclude=/${folder}/`),
       // Exclude version control
@@ -1399,14 +1437,30 @@ Beware! This is usually not necessary and will result in the next build taking l
       WSL_PROJECTS_PATH.replace(WSL_ENGINE_BASE_PATH, '').replace(/\/+$/, ''),
       ...(separateUserPlugins ? [WSL_USER_PLUGINS_PATH.replace(WSL_ENGINE_BASE_PATH, '').replace(/\/+$/, '')] : []),
     ];
+    // Only the engine plugins the project uses (and their dependencies): checking every file of every plugin
+    // through the WSL bridge takes long even when nothing changed. Others already in WSL are left alone.
+    const usedEnginePlugins = this.vesPluginsService.getActualUsedPluginNames()
+      .filter(plugin => plugin.startsWith('vuengine//'))
+      .map(plugin => plugin.substring('vuengine//'.length).replace(/\/+$/, ''));
+    const pluginFolders = new Set<string>();
+    usedEnginePlugins.forEach(plugin => plugin.split('/').slice(0, -1).forEach((_, i, parts) => pluginFolders.add(parts.slice(0, i + 1).join('/'))));
+    const pluginFilters = usedEnginePlugins.length === 0 ? [] : [
+      '--include=/plugins/',
+      ...[...pluginFolders].map(folder => `--include=/plugins/${folder}/`),
+      ...usedEnginePlugins.map(plugin => `--include=/plugins/${plugin}/***`),
+      '--exclude=/plugins/**',
+    ];
+
     await this.rsyncToWsl(
-      enginePath + '/', WSL_ENGINE_BASE_PATH, nls.localize('vuengine/build/syncingEngineToWsl', 'Syncing engine to WSL'), wslFoldersOutsideEngine
+      enginePath + '/', WSL_ENGINE_BASE_PATH, nls.localize('vuengine/build/syncingEngineToWsl', 'Syncing engine to WSL'), wslFoldersOutsideEngine, pluginFilters
     );
 
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
+    // The build folder lives in WSL: the project sync neither copies nor deletes it. Studio's own changes to
+    // it (cleaning, deleting objects) are made there too (see deleteInWslBuild).
     await this.rsyncToWsl(
-      projectPath + '/', `${WSL_PROJECTS_PATH}${realtiveProjectPath}/`, nls.localize('vuengine/build/syncingProjectToWsl', 'Syncing project to WSL')
+      projectPath + '/', `${WSL_PROJECTS_PATH}${realtiveProjectPath}/`, nls.localize('vuengine/build/syncingProjectToWsl', 'Syncing project to WSL'), ['build']
     );
 
     if (separateUserPlugins) {
@@ -1448,8 +1502,12 @@ Beware! This is usually not necessary and will result in the next build taking l
     const projectPath = this.convertToEnvPath(true, workspaceRootUri);
     const realtiveProjectPath = projectPath.replace(/[/\\]+$/, '').split(/[/\\]/).pop();
     const projectBuildPath = this.convertToEnvPath(true, workspaceRootUri.resolve('build'));
+    // Only what Studio uses: the files directly in build/ and build/working/ (ROMs, map, elf, section dumps,
+    // libraries) and the libraries folder; not the thousands of objects, transpiled files and dependency files.
+    // The build archive only exists on Windows.
     await this.rsyncToWsl(
-      `${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncingBuildFromWsl', 'Syncing build back from WSL')
+      `${WSL_PROJECTS_PATH}${realtiveProjectPath}/build/`, `${projectBuildPath}/`, nls.localize('vuengine/build/syncingBuildFromWsl', 'Syncing build back from WSL'),
+      ['archive'], ['--include=/working/', '--include=/working/libraries/***', '--exclude=/working/*/']
     );
   }
 
@@ -1689,6 +1747,20 @@ async clean(full: boolean, buildMode: BuildMode): Promise<void> {
       }
 
       await this.deleteLibraryFiles();
+    }
+
+    // The same in WSL, where the build folder lives for WSL builds
+    if (this.isWslBuild()) {
+      const wslProjectPath = await this.getWslProjectPath();
+      if (wslProjectPath) {
+        if (full) {
+          await this.runInWsl(['find', `${wslProjectPath}/build`, '-mindepth', '1', '-maxdepth', '1', '-type', 'd', '!', '-name', 'archive', '-exec', 'rm', '-rf', '{}', '+']);
+        } else {
+          await this.deleteInWslBuild([`build/working/objects/${buildMode.toLowerCase()}`]);
+        }
+
+        await this.deleteInWslBuild(['build/*.a']);
+      }
     }
 
     this.isCleaning = false;

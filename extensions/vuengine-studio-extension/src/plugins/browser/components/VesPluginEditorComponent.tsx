@@ -186,6 +186,11 @@ export default class VesPluginEditorComponent extends AbstractVesPluginComponent
                         await this.props.fileService?.delete(libraryFile);
                     }
                 }));
+
+                // For WSL builds, the build folder lives in WSL
+                await this.props.vesBuildService?.deleteInWslBuild(libraryFileUris
+                    .map(libraryFile => workspaceRootUri.relative(libraryFile)?.toString())
+                    .filter((relative): relative is string => relative !== undefined));
             }
 
             // let the code generation catch up

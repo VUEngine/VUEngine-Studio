@@ -4,6 +4,7 @@ import { FileService } from "@theia/filesystem/lib/browser/file-service";
 import { WorkspaceService } from "@theia/workspace/lib/browser";
 import React from "react";
 import { VesBuildPathsService } from "../../../build/browser/ves-build-paths-service";
+import type { VesBuildService } from "../../../build/browser/ves-build-service";
 import { VesCommonService } from "../../../core/browser/ves-common-service";
 import { VesProjectService } from "../../../project/browser/ves-project-service";
 import { VesPlugin } from "../ves-plugin";
@@ -18,6 +19,7 @@ export interface AbstractVesPluginComponentProps {
     workspaceService: WorkspaceService
     vesCommonService?: VesCommonService
     vesBuildPathsService?: VesBuildPathsService
+    vesBuildService?: VesBuildService
     vesPluginsPathsService?: VesPluginsPathsService
     vesProjectService?: VesProjectService
 }
