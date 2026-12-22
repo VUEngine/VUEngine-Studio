@@ -704,7 +704,6 @@ export class VesBuildService {
 
     const pathUris: URI[] = [
       compilerUri.resolve('bin'),
-      compilerUri.resolve('libexec').resolve('gcc').resolve('v810').resolve('4.9.4'),
       makeUri,
       quickJsUri,
     ];
